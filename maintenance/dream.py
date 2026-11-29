@@ -219,6 +219,10 @@ SCHEMA = {"type": "object", "required": ["ideas"], "properties": {"ideas": {
                           ("title", "idea", "first_step", "quote_a", "quote_b")}}}}}}
 
 
+class NoStructuredOutput(RuntimeError):
+    """The server cannot constrain its answer to a schema: no pair can succeed, so the run ends."""
+
+
 def ask(url, model, prompt, max_tokens, temperature, think=None):
     # think=None: thinking off with both switches, as in wiki-maintenance.sh —
     # llama-server honours chat_template_kwargs.enable_thinking, LM Studio
@@ -247,8 +251,8 @@ def ask(url, model, prompt, max_tokens, temperature, think=None):
         if e.code == 501:
             # Ollama answers 501 to response_format when its build has no XGrammar
             # (the Homebrew bottle of 0.40.19 on the MLX runner, 2026-11-29).
-            raise RuntimeError("the server has no structured output (HTTP 501): this stage needs json_schema — "
-                               "use --backend evo, or a build of the local server that ships it") from e
+            raise NoStructuredOutput("the server has no structured output (HTTP 501): this stage needs json_schema — "
+                                     "use --backend evo, or a build of the local server that ships it") from e
         raise
     ch = data["choices"][0]
     usage = data.get("usage", {})
@@ -494,6 +498,9 @@ def main():
                                desc_b=de_b or "-", text_b=tb)
         try:
             r = ask(url, model, prompt, args.max_tokens, args.temperature, args.think)
+        except NoStructuredOutput as e:
+            print(f"backend {args.backend}: {e}", file=sys.stderr)
+            return 3
         except Exception as e:
             r = {"content": "", "finish": f"error: {e}", "secs": None}
         got = parse_ideas(r["content"]) if r.get("finish") == "stop" else None
