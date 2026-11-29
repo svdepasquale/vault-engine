@@ -15,8 +15,10 @@ Run them by hand instead:
     ~/projects/vault-engine/maintenance/run-tiling-check.sh
 
 The risk this trades into is that nothing runs for months and nobody notices:
-nothing prompts a run by itself. A SessionStart staleness tripwire (in the caller's hooks) closes that loop — it
-nags inside the Claude session when the last completion marker gets old.
+nothing prompts a run by itself. For `wiki-maintenance`, a SessionStart staleness
+tripwire (in the caller's hooks) closes that loop — it nags inside the Claude
+session when the last completion marker gets old. `dragonscale-tiling` has no
+such reminder: `run-tiling-check.sh` writes no completion marker for a hook to read.
 
 A scheduled job is not a verified job: keep the tripwire even if a timer comes
 back, because it also catches a job that runs on schedule and *fails*.
