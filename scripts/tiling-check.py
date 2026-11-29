@@ -2,7 +2,7 @@
 """tiling-check.py — DragonScale Mechanism 3: semantic tiling lint.
 
 Computes per-page embeddings via the embedding backend's OpenAI-compatible
-API (WIKI_EMBED_URL, LM Studio by default) and reports
+API (WIKI_EMBED_URL, Ollama by default) and reports
 candidate duplicate page pairs. Read-only; never modifies wiki pages.
 
 Security model:
@@ -42,8 +42,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-DEFAULT_EMBED_URL = "http://127.0.0.1:1234"
-DEFAULT_MODEL = "text-embedding-nomic-embed-text-v1.5@f16"
+DEFAULT_EMBED_URL = "http://127.0.0.1:11434"
+DEFAULT_MODEL = "nomic-embed-text:v1.5"
 BACKEND_TIMEOUT_SEC = 3
 EMBED_TIMEOUT_SEC = 30
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024  # 4 MB; embeddings can be ~10 KB each
@@ -301,7 +301,7 @@ def run_check(
         log(f"embedding backend not reachable at {embed_url}; skipping tiling check")
         return EXIT_NO_BACKEND
     if not detect_model(embed_url, model):
-        log(f"model '{model}' not served by {embed_url}; load it in the backend (LM Studio)")
+        log(f"model '{model}' not served by {embed_url}; fetch it there (Ollama: ollama pull {model})")
         return EXIT_NO_MODEL
 
     thresholds = load_thresholds()

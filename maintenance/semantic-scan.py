@@ -9,7 +9,7 @@ stages, run by hand now and then:
    copies of the same fact live. Archive-like pages (folds, log, hot, indexes,
    dated meta syntheses, lint/tiling reports) are excluded.
 2. Judgment: with --dump no model runs and Claude judges the written-out pairs;
-   otherwise a local generative model (LM Studio, qwen/qwen3.8-27b by default,
+   otherwise a local generative model (Ollama, qwen3.8:27b-dflash2-nvfp4 by default,
    or WIKI_SCAN_URL; reasoning_effort "none") labels each pair — contradiction / stale /
    duplicate / none — and must quote the lines that prove it. Each passage
    comes with its neighbouring chunks. Missing links are computed without the
@@ -59,9 +59,10 @@ QKEY = f"{_rerank.LOCAL_TAG}text-embedding-qwen3-embedding-0.6b:{_rerank.EMBED_S
 SKIP = re.compile(r"^wiki/(folds/|log\.md|hot\.md|index\.md|.*_index\.md|"
                   r"meta/(lint-report|tiling-report|20\d\d-))")
 LINK = re.compile(r"\[\[([^\]|#]+)")
-# LM Studio on this Mac by default; WIKI_SCAN_URL points the judge at a remote
-# llama-server instead (e.g. http://<llm-box>:8080; pass --model as it lists it).
-API = (os.environ.get("WIKI_SCAN_URL") or "http://127.0.0.1:1234").rstrip("/") + "/v1/chat/completions"
+# Ollama on this machine by default (start it first: it does not run as a
+# service here); WIKI_SCAN_URL points the judge at another OpenAI-compatible
+# server instead (e.g. http://<llm-box>:8080; pass --model as it lists it).
+API = (os.environ.get("WIKI_SCAN_URL") or "http://127.0.0.1:11434").rstrip("/") + "/v1/chat/completions"
 
 PROMPT = """You check a technical wiki (a knowledge base curated by Claude) for consistency between two passages from DIFFERENT pages.
 
@@ -160,9 +161,11 @@ def page_meta(page):
 
 
 def ask(prompt, model, max_tokens, reasoning):
-    # LM Studio ignores chat_template_kwargs.enable_thinking for qwen3.8 but
-    # honours reasoning_effort (measured 2026-09-26: "none" -> 0 reasoning
-    # tokens; with reasoning on, one pair took 494 s and ran out of budget).
+    # reasoning_effort is the switch Ollama and LM Studio honour for qwen3.8:
+    # "none" -> no reasoning tokens (LM Studio 2026-09-26; Ollama's /v1
+    # 2026-11-29, where the answer's own tokens are all that is generated).
+    # Both ignore chat_template_kwargs.enable_thinking. With reasoning on, one
+    # pair took 494 s on LM Studio and ran out of budget.
     payload = {"model": model, "temperature": 0.1, "max_tokens": max_tokens,
                "stream": False, "messages": [{"role": "user", "content": prompt}]}
     if reasoning:
@@ -224,10 +227,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pairs", type=int, default=30)
     ap.add_argument("--min-cos", type=float, default=0.70)
-    ap.add_argument("--model", default="qwen/qwen3.8-27b")
+    ap.add_argument("--model", default="qwen3.8:27b-dflash2-nvfp4")
     ap.add_argument("--max-tokens", type=int, default=1200)
     ap.add_argument("--reasoning", default="none",
-                    help='reasoning_effort sent to LM Studio ("none", "low", ...; "" to omit)')
+                    help='reasoning_effort sent to the server ("none", "low", ...; "" to omit)')
     ap.add_argument("--dry", action="store_true", help="list candidate pairs and exit")
     ap.add_argument("--dump", metavar="PATH",
                     help="no model: write the top --pairs passage pairs and every page pair above "

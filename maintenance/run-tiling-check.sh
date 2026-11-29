@@ -27,29 +27,29 @@ if [ ! -x "$SCRIPT" ]; then
   exit 0
 fi
 
-# ensure the embedding backend is reachable (LM Studio: `lms server start`)
-EMBED_URL="${WIKI_EMBED_URL:-http://127.0.0.1:1234}"
+# ensure the embedding backend is reachable (Ollama: `ollama serve`; it is not a service here)
+EMBED_URL="${WIKI_EMBED_URL:-http://127.0.0.1:11434}"
 case "$EMBED_URL" in http*) ;; *) EMBED_URL="http://$EMBED_URL" ;; esac
-EMBED_MODEL="${WIKI_TILING_MODEL:-text-embedding-nomic-embed-text-v1.5@f16}"
+EMBED_MODEL="${WIKI_TILING_MODEL:-nomic-embed-text:v1.5}"
 if ! curl -fsS --max-time 2 "$EMBED_URL/v1/models" >/dev/null 2>&1; then
-  echo "embedding backend not reachable at $EMBED_URL, skipping (run: lms server start)"
+  echo "embedding backend not reachable at $EMBED_URL, skipping (run: ollama serve)"
   exit 0
 fi
 
 # the embedding model must be loadable
 if ! curl -fsS "$EMBED_URL/v1/models" | jq -e --arg m "$EMBED_MODEL" \
      '.data[] | select(.id == $m)' >/dev/null; then
-  echo "model $EMBED_MODEL not present in LM Studio, skipping"
-  echo "  (fix: lms get https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF)"
+  echo "model $EMBED_MODEL not present in the backend, skipping"
+  echo "  (fix: ollama pull $EMBED_MODEL)"
   exit 0
 fi
 
 # embed smoke test: server up + model listed does not prove the runtime works
 # (2026-06-07→07-05: a brew bottle shipped without llama-server — the health
 # endpoint stayed green while every embed failed, 4 weeks of silent skips).
-# Same hazard on LM Studio, plus a new one: naming a model it cannot serve as
-# an embedder returns 200 with a *substituted* model's vector rather than an
-# error, so assert the response's own model field too.
+# LM Studio added a second hazard (2026-08): naming a model it could not serve
+# as an embedder returned 200 with a *substituted* model's vector rather than
+# an error. The response's own model field is asserted for any backend.
 SMOKE=$(curl -fsS --max-time 60 \
      -X POST "$EMBED_URL/v1/embeddings" \
      -H "Content-Type: application/json" \
@@ -60,11 +60,11 @@ if ! printf '%s' "$SMOKE" | jq -e '.data[0].embedding | length > 0' >/dev/null 2
 fi
 if ! printf '%s' "$SMOKE" | jq -e --arg m "$EMBED_MODEL" '.model == $m' >/dev/null 2>&1; then
   echo "ERROR: asked $EMBED_MODEL but the backend answered as $(printf '%s' "$SMOKE" | jq -r .model)"
-  echo "  LM Studio silently substitutes a loaded model for one it cannot serve."
+  echo "  The backend substituted another model for the one asked."
   false
 fi
 
 cd "$VAULT"
-WIKI_EMBED_URL="$EMBED_URL" python3 "$SCRIPT"
+WIKI_EMBED_URL="$EMBED_URL" python3 "$SCRIPT" --model "$EMBED_MODEL"
 
 echo "=== done ==="

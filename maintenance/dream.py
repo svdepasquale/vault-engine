@@ -14,7 +14,7 @@ related but not linked and asks for ideas neither page contains. Stages:
    archive-like pages are never seeds; ~~struck-through~~ text is replaced by
    "[superseded]" so a dead plan is not built on.
 2. Dream: a local generative model (Qwen3.8-Flash-Next on a remote
-   llama-server or Qwen3.8 27B in LM Studio, thinking off unless --think)
+   llama-server or Qwen3.8 27B in Ollama, thinking off unless --think)
    gets each page's description plus the chunk that bridges to the other
    page, and returns 0-2 ideas as JSON, each quoting both passages.
 3. Checks (no model): an idea survives only if both quotes appear in the text
@@ -35,6 +35,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -56,7 +57,7 @@ _rerank = _scan._rerank
 QWEN = "text-embedding-qwen3-embedding-0.6b"
 
 BACKENDS = {
-    "lmstudio": ("http://127.0.0.1:1234", "qwen/qwen3.8-27b"),
+    "ollama": ("http://127.0.0.1:11434", "qwen3.8:27b-dflash2-nvfp4"),
     # URL from WIKI_DREAM_EVO_URL or WIKI_LINT_EVO_URL (the same box), e.g. http://<llm-box>:8080
     "evo": (os.environ.get("WIKI_DREAM_EVO_URL") or os.environ.get("WIKI_LINT_EVO_URL") or "", "Qwen3.8-Flash-Next"),
 }
@@ -239,8 +240,16 @@ def ask(url, model, prompt, max_tokens, temperature, think=None):
     req = urllib.request.Request(f"{url}/v1/chat/completions", data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"})
     t0 = time.time()
-    with urllib.request.urlopen(req, timeout=900) as r:
-        data = json.loads(r.read())
+    try:
+        with urllib.request.urlopen(req, timeout=900) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 501:
+            # Ollama answers 501 to response_format when its build has no XGrammar
+            # (the Homebrew bottle of 0.40.19 on the MLX runner, 2026-11-29).
+            raise RuntimeError("the server has no structured output (HTTP 501): this stage needs json_schema — "
+                               "use --backend evo, or a build of the local server that ships it") from e
+        raise
     ch = data["choices"][0]
     usage = data.get("usage", {})
     return {"content": ch["message"].get("content") or "", "finish": ch.get("finish_reason"),
@@ -396,8 +405,8 @@ def render(ideas, dropped, header, out_path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--backend", choices=sorted(BACKENDS), default="lmstudio",
-                    help="a remote llama-server (WIKI_DREAM_EVO_URL) or LM Studio on this Mac; no fallback between them")
+    ap.add_argument("--backend", choices=sorted(BACKENDS), default="ollama",
+                    help="a remote llama-server (WIKI_DREAM_EVO_URL) or Ollama on this machine; no fallback between them")
     ap.add_argument("--url", default=None, help="override the backend URL")
     ap.add_argument("--model", default=None, help="override the backend's default model id")
     ap.add_argument("--pairs", type=int, default=12)
@@ -467,8 +476,8 @@ def main():
         return 0
 
     if args.think and args.backend != "evo":
-        print("--think relies on evo's server-side reasoning-budget cap; LM Studio has none "
-              "and reasoned for 494 s without answering (2026-09-26)", file=sys.stderr)
+        print("--think relies on evo's server-side reasoning-budget cap; the local backend has none "
+              "(on LM Studio the 27B reasoned for 494 s without answering, 2026-09-26)", file=sys.stderr)
         return 2
     why = _scan._guard.check(url) or backend_check(url, model)
     if why:
