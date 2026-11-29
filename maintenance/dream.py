@@ -57,7 +57,7 @@ _rerank = _scan._rerank
 QWEN = "text-embedding-qwen3-embedding-0.6b"
 
 BACKENDS = {
-    "ollama": ("http://127.0.0.1:11434", "qwen3.8:27b-dflash2-nvfp4"),
+    "ollama": ("http://127.0.0.1:11434", "qwen3.8:27b-nvfp4"),
     # URL from WIKI_DREAM_EVO_URL or WIKI_LINT_EVO_URL (the same box), e.g. http://<llm-box>:8080
     "evo": (os.environ.get("WIKI_DREAM_EVO_URL") or os.environ.get("WIKI_LINT_EVO_URL") or "", "Qwen3.8-Flash-Next"),
 }

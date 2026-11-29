@@ -9,7 +9,7 @@ stages, run by hand now and then:
    copies of the same fact live. Archive-like pages (folds, log, hot, indexes,
    dated meta syntheses, lint/tiling reports) are excluded.
 2. Judgment: with --dump no model runs and Claude judges the written-out pairs;
-   otherwise a local generative model (Ollama, qwen3.8:27b-dflash2-nvfp4 by default,
+   otherwise a local generative model (Ollama, qwen3.8:27b-nvfp4 by default,
    or WIKI_SCAN_URL; reasoning_effort "none") labels each pair — contradiction / stale /
    duplicate / none — and must quote the lines that prove it. Each passage
    comes with its neighbouring chunks. Missing links are computed without the
@@ -227,7 +227,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pairs", type=int, default=30)
     ap.add_argument("--min-cos", type=float, default=0.70)
-    ap.add_argument("--model", default="qwen3.8:27b-dflash2-nvfp4")
+    ap.add_argument("--model", default="qwen3.8:27b-nvfp4")
     ap.add_argument("--max-tokens", type=int, default=1200)
     ap.add_argument("--reasoning", default="none",
                     help='reasoning_effort sent to the server ("none", "low", ...; "" to omit)')
