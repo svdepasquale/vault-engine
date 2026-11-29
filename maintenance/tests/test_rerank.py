@@ -234,3 +234,29 @@ def test_a_zero_vector_is_never_scored_or_cached(monkeypatch, tmp_path):
     monkeypatch.setenv("FAKE_STDERR", METAL_OOM)
     out = mod.rerank("q", [{"path": "a"}], top_k=None)
     assert [c["rerank_source"] for c in out] == ["noop-embed-error"] and not saved
+
+
+def test_gguf_lookup_prefers_the_neutral_directory_and_falls_back(monkeypatch, tmp_path):
+    """Without WIKI_GGUF_DIR a file is found where it is: the neutral directory first, the old store second."""
+    monkeypatch.delenv("WIKI_GGUF_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("WIKI_VAULT", str(tmp_path / "vault"))
+    spec = importlib.util.spec_from_file_location("rerank_lookup_under_test", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    neutral, old = mod.GGUF_DIRS
+    assert neutral != old and len(mod.GGUF_DIRS) == 2
+    rel = "org/model-GGUF/model.gguf"
+    assert mod.gguf_path(rel) == neutral / rel                      # nowhere yet: the preferred place
+    (old / rel).parent.mkdir(parents=True)
+    (old / rel).write_bytes(b"")
+    assert mod.gguf_path(rel) == old / rel                          # only in the old store
+    (neutral / rel).parent.mkdir(parents=True)
+    (neutral / rel).write_bytes(b"")
+    assert mod.gguf_path(rel) == neutral / rel                      # in both: the neutral one
+
+
+def test_gguf_dir_variable_is_the_only_place_when_set(monkeypatch, tmp_path):
+    mod, _ = load(monkeypatch, tmp_path, "off")
+    assert mod.GGUF_DIRS == [tmp_path / "models"]
+    assert mod.gguf_path("ce.gguf") == tmp_path / "models" / "ce.gguf"

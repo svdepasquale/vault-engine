@@ -173,8 +173,24 @@ def prefix_scheme(model):
 LLAMA_EMBEDDING = (os.environ.get("WIKI_LLAMA_EMBEDDING")
                    or shutil.which("llama-embedding")
                    or "/opt/homebrew/bin/llama-embedding")
-GGUF_DIR = Path(os.environ.get("WIKI_GGUF_DIR",
-                               str(Path.home() / ".lmstudio" / "models")))
+# Where the GGUFs are looked up. WIKI_GGUF_DIR, when set, is the only place.
+# Otherwise a neutral data directory comes first and LM Studio's model store
+# second: the files were first downloaded there, so a machine that still keeps
+# them there needs no change, and one without LM Studio needs no variable.
+GGUF_DIRS = ([Path(os.environ["WIKI_GGUF_DIR"])] if os.environ.get("WIKI_GGUF_DIR")
+             else [Path.home() / ".local" / "share" / "vault-engine" / "gguf",
+                   Path.home() / ".lmstudio" / "models"])
+GGUF_DIR = GGUF_DIRS[0]
+
+
+def gguf_path(rel):
+    """The first existing copy of a model file; the preferred location when there is none."""
+    for d in GGUF_DIRS:
+        if (d / rel).is_file():
+            return d / rel
+    return GGUF_DIRS[0] / rel
+
+
 LOCAL_GGUF = {
     "text-embedding-nomic-embed-text-v1.5@f16":
         "nomic-ai/nomic-embed-text-v1.5-GGUF/nomic-embed-text-v1.5.f16.gguf",
@@ -245,8 +261,8 @@ def ce_missing():
     """Why the requested cross-encoder cannot run here, or None when it can."""
     if not (os.path.isfile(LLAMA_EMBEDDING) and os.access(LLAMA_EMBEDDING, os.X_OK)):
         return f"no llama-embedding at {LLAMA_EMBEDDING}"
-    if not (GGUF_DIR / CE_GGUF).is_file():
-        return f"no reranker GGUF at {GGUF_DIR / CE_GGUF}"
+    if not gguf_path(CE_GGUF).is_file():
+        return f"no reranker GGUF at {gguf_path(CE_GGUF)}"
     return None
 
 
@@ -264,7 +280,7 @@ def cross_encode(query, docs):
         with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
             fh.write(LOCAL_SEP.join(clean(query) + CE_SEP + clean(d) for d in docs))
         proc = subprocess.run(
-            [LLAMA_EMBEDDING, "-m", str(GGUF_DIR / CE_GGUF), "-f", path,
+            [LLAMA_EMBEDDING, "-m", str(gguf_path(CE_GGUF)), "-f", path,
              "--no-escape", "--pooling", "rank", "--embd-normalize", "-1",
              "--cls-separator", CE_SEP, "--embd-separator", LOCAL_SEP,
              "--embd-output-format", "array", "-ngl", "99",
@@ -289,7 +305,7 @@ def local_models():
     if not (os.path.isfile(LLAMA_EMBEDDING) and os.access(LLAMA_EMBEDDING, os.X_OK)):
         return []
     return [m for m in MODELS
-            if m in LOCAL_GGUF and (GGUF_DIR / LOCAL_GGUF[m]).is_file()]
+            if m in LOCAL_GGUF and gguf_path(LOCAL_GGUF[m]).is_file()]
 
 
 def _run_llama_embedding(model, texts):
@@ -298,7 +314,7 @@ def _run_llama_embedding(model, texts):
         with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
             fh.write(LOCAL_SEP.join(texts))
         proc = subprocess.run(
-            [LLAMA_EMBEDDING, "-m", str(GGUF_DIR / LOCAL_GGUF[model]), "-f", path,
+            [LLAMA_EMBEDDING, "-m", str(gguf_path(LOCAL_GGUF[model])), "-f", path,
              "--no-escape", "--embd-separator", LOCAL_SEP,
              "--embd-output-format", "array", "-ngl", "99",
              "-c", str(LOCAL_CTX), "-b", str(LOCAL_CTX), "-ub", str(LOCAL_CTX)],
