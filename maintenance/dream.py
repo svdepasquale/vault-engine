@@ -16,7 +16,9 @@ related but not linked and asks for ideas neither page contains. Stages:
 2. Dream: a local generative model (Qwen3.8-Flash-Next on a remote
    llama-server or Qwen3.8 27B in Ollama, thinking off unless --think)
    gets each page's description plus the chunk that bridges to the other
-   page, and returns 0-2 ideas as JSON, each quoting both passages.
+   page, and returns 0-2 ideas as JSON, each quoting both passages. The
+   shape is enforced with a JSON schema where the server can; where it
+   cannot (HTTP 501) the prompt alone asks for it, and stage 3 checks it.
 3. Checks (no model): an idea survives only if both quotes appear in the text
    the model was shown (Markdown-insensitive, as in semantic-scan.py). Every
    survivor gets its nearest vault chunk and nearest ledger entry with the raw
@@ -67,6 +69,7 @@ SEED_SKIP = re.compile(r"^wiki/(meta/profile/|overview\.md)")
 STRUCK = re.compile(r"~~(?=\S)(?:(?!~~|\n\n).)+?~~", re.S)  # same as contextual-prefix.py
 KINDS = ("automation", "simplification", "synergy", "experiment", "question")
 THINK_CAP = 8192    # the evo server's reasoning-budget for Qwen3.8-Flash-Next (its models.ini)
+MAX_IDEAS = 2       # per pair: the schema's maxItems, and the cut applied to an unconstrained answer
 MIN_QUOTE = 15
 
 PROMPT = """You read two pages of a personal knowledge wiki and propose ORIGINAL ideas that come from putting them side by side.
@@ -212,7 +215,7 @@ def passage(d, cap):
 
 
 SCHEMA = {"type": "object", "required": ["ideas"], "properties": {"ideas": {
-    "type": "array", "maxItems": 2, "items": {
+    "type": "array", "maxItems": MAX_IDEAS, "items": {
         "type": "object", "required": ["kind", "title", "idea", "first_step", "quote_a", "quote_b"],
         "properties": {"kind": {"type": "string", "enum": list(KINDS)},
                        **{f: {"type": "string"} for f in
@@ -220,10 +223,10 @@ SCHEMA = {"type": "object", "required": ["ideas"], "properties": {"ideas": {
 
 
 class NoStructuredOutput(RuntimeError):
-    """The server cannot constrain its answer to a schema: no pair can succeed, so the run ends."""
+    """The server cannot constrain its answer to a schema (HTTP 501): ask again without one."""
 
 
-def ask(url, model, prompt, max_tokens, temperature, think=None):
+def ask(url, model, prompt, max_tokens, temperature, think=None, schema=True):
     # think=None: thinking off with both switches, as in wiki-maintenance.sh —
     # llama-server honours chat_template_kwargs.enable_thinking, LM Studio
     # ignores it for qwen3.8 and honours reasoning_effort "none" (measured
@@ -238,9 +241,10 @@ def ask(url, model, prompt, max_tokens, temperature, think=None):
                "max_tokens": max_tokens + (THINK_CAP if think else 0), "stream": False,
                "chat_template_kwargs": {"enable_thinking": bool(think)},
                "reasoning_effort": think or "none",
-               "response_format": {"type": "json_schema",
-                                   "json_schema": {"name": "ideas", "strict": True, "schema": SCHEMA}},
                "messages": [{"role": "user", "content": prompt}]}
+    if schema:
+        payload["response_format"] = {"type": "json_schema",
+                                      "json_schema": {"name": "ideas", "strict": True, "schema": SCHEMA}}
     req = urllib.request.Request(f"{url}/v1/chat/completions", data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"})
     t0 = time.time()
@@ -248,11 +252,10 @@ def ask(url, model, prompt, max_tokens, temperature, think=None):
         with urllib.request.urlopen(req, timeout=900) as r:
             data = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        if e.code == 501:
+        if e.code == 501 and schema:
             # Ollama answers 501 to response_format when its build has no XGrammar
             # (the Homebrew bottle of 0.40.19 on the MLX runner, 2026-11-29).
-            raise NoStructuredOutput("the server has no structured output (HTTP 501): this stage needs json_schema — "
-                                     "use --backend evo, or a build of the local server that ships it") from e
+            raise NoStructuredOutput("the server has no schema-constrained output (HTTP 501)") from e
         raise
     ch = data["choices"][0]
     usage = data.get("usage", {})
@@ -261,6 +264,20 @@ def ask(url, model, prompt, max_tokens, temperature, think=None):
             "prompt_tokens": usage.get("prompt_tokens"),
             "completion_tokens": usage.get("completion_tokens"),
             "reasoning_chars": len(ch["message"].get("reasoning_content") or "")}
+
+
+def ask_any(fmt, *args, **kwargs):
+    """ask() with the schema while the server takes it. fmt["schema"] turns
+    False at the first HTTP 501 and stays so, which costs one refused request
+    per run: from then on the prompt's last line is what asks for the object,
+    and parse_ideas() and check_idea() are what hold the answer to its shape."""
+    if fmt["schema"]:
+        try:
+            return ask(*args, **kwargs)
+        except NoStructuredOutput as e:
+            print(f"{e}: asking for the JSON in the prompt alone, for this pair and the rest", file=sys.stderr)
+            fmt["schema"] = False
+    return ask(*args, **kwargs, schema=False)
 
 
 def backend_check(url, model):
@@ -278,7 +295,8 @@ def backend_check(url, model):
 def parse_ideas(content):
     """The ideas list from {"ideas": [...]}, or None when the answer is not
     that object. raw_decode, not a greedy {...} regex: two ideas plus any
-    stray brace in prose would fuse into one unparseable span."""
+    stray brace in prose would fuse into one unparseable span. At most
+    MAX_IDEAS are kept: without the schema nothing else holds the model to it."""
     dec = json.JSONDecoder()
     for m in re.finditer(r"\{", content):
         try:
@@ -286,7 +304,7 @@ def parse_ideas(content):
         except json.JSONDecodeError:
             continue
         if isinstance(obj, dict) and isinstance(obj.get("ideas"), list):
-            return [i for i in obj["ideas"] if isinstance(i, dict)]
+            return [i for i in obj["ideas"] if isinstance(i, dict)][:MAX_IDEAS]
     return None
 
 
@@ -364,7 +382,9 @@ def render(ideas, dropped, header, out_path):
         f"# Dream proposals ({header['date']}, {header['model']} via {header['backend']}, "
         f"{len(ideas)} ideas from {header['pairs']} page pairs)", "",
         f"backend: {header['backend']} · model: {header['model']} · think: {header.get('think', 'off')} · "
-        f"seed: {header['seed']} · "
+        + ("format: asked in the prompt, the server has no schema output · "
+           if header.get("format") == "prompt" else "")
+        + f"seed: {header['seed']} · "
         + (f"replay: {header['replay']} · " if header.get("replay") else
            f"band: p{header['band'][0]}-p{header['band'][1]} "
            f"(cos {header['band_cos'][0]}-{header['band_cos'][1]}) · ")
@@ -489,6 +509,7 @@ def main():
         return 3
 
     results, ideas, dropped = [], [], []
+    fmt = {"schema": True}
     for k, (s, a, b) in enumerate(pairs, 1):
         da, db = bridge(pages[a], page_vecs[b]), bridge(pages[b], page_vecs[a])
         ta, tb = passage(da, args.max_chars), passage(db, args.max_chars)
@@ -497,10 +518,7 @@ def main():
                                text_a=ta, page_b=b, type_b=ty_b, status_b=st_b, upd_b=up_b,
                                desc_b=de_b or "-", text_b=tb)
         try:
-            r = ask(url, model, prompt, args.max_tokens, args.temperature, args.think)
-        except NoStructuredOutput as e:
-            print(f"backend {args.backend}: {e}", file=sys.stderr)
-            return 3
+            r = ask_any(fmt, url, model, prompt, args.max_tokens, args.temperature, args.think)
         except Exception as e:
             r = {"content": "", "finish": f"error: {e}", "secs": None}
         got = parse_ideas(r["content"]) if r.get("finish") == "stop" else None
@@ -546,7 +564,8 @@ def main():
     sha = subprocess.run(["git", "-C", str(VAULT_ROOT), "rev-parse", "--short", "HEAD"],
                          capture_output=True, text=True).stdout.strip() or "?"
     header = {"date": time.strftime("%Y-%m-%d"), "model": model, "backend": args.backend,
-              "think": args.think or "off", "replay": args.replay and Path(args.replay).name,
+              "think": args.think or "off", "format": "schema" if fmt["schema"] else "prompt",
+              "replay": args.replay and Path(args.replay).name,
               "seed": seed, "pairs": len(results), "band": [f"{x:g}" for x in args.band],
               "band_cos": band_cos, "vault_sha": sha}
     render(ideas, dropped, header, Path(args.out))

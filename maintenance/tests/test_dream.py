@@ -1,6 +1,7 @@
 """Pytest suite for dream.py — the deterministic stages only (seed selection,
-answer parsing, quote checks, ledger, rendering). The model call is not
-exercised here; the pilot run is its test.
+answer parsing, quote checks, ledger, rendering). The model call meets only
+a stub here (the fallback when a server has no schema output); the pilot run
+is its test.
 
 Run: <engine>/maintenance/run-tests.sh
 """
@@ -69,6 +70,12 @@ def test_parse_ideas_wrong_shape_is_none(dream):
 
 def test_parse_ideas_drops_non_dict_items(dream):
     assert dream.parse_ideas('{"ideas": ["text", {"title": "x"}]}') == [{"title": "x"}]
+
+
+def test_parse_ideas_keeps_at_most_two(dream):
+    # the schema's maxItems, applied in code: an unconstrained answer can carry more
+    content = json.dumps({"ideas": [idea(title=t) for t in ("one", "two", "three")]})
+    assert [i["title"] for i in dream.parse_ideas(content)] == ["one", "two"]
 
 
 # ---------- check_idea ----------
@@ -259,3 +266,97 @@ def test_replay_ignores_a_stale_focus(dream, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(sys, "argv", ["dream.py", "--dry", "--replay", str(replay), "--focus", "gone-page"])
     assert dream.main() == 0
     assert "wiki/entities/a.md" in capsys.readouterr().out
+
+
+
+# ---------- a server with no schema-constrained output (HTTP 501) ----------
+
+@pytest.fixture()
+def stub():
+    """A chat-completions stub. It answers 501 to a request that carries
+    response_format unless takes_schema is set, `fail_with` to every request
+    when that is set, and otherwise 200 with `answer` as the content."""
+    import http.server, threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            srv = self.server
+            srv.seen.append(body)
+            if srv.fail_with or ("response_format" in body and not srv.takes_schema):
+                self.send_response(srv.fail_with or 501)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            data = json.dumps({"choices": [{"message": {"content": srv.answer}, "finish_reason": "stop"}],
+                               "usage": {"prompt_tokens": 3, "completion_tokens": 5}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    srv.seen, srv.takes_schema, srv.fail_with, srv.answer = [], False, None, '{"ideas": []}'
+    srv.url = f"http://127.0.0.1:{srv.server_address[1]}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_ask_says_when_the_server_has_no_schema_output(dream, stub):
+    with pytest.raises(dream.NoStructuredOutput):
+        dream.ask(stub.url, "m", "prompt", 10, 0.0)
+    assert "response_format" in stub.seen[0]
+
+
+def test_ask_any_falls_back_once_and_stays_without_the_schema(dream, stub, capsys):
+    stub.answer = json.dumps({"ideas": [idea()]})
+    fmt = {"schema": True}
+    first = dream.ask_any(fmt, stub.url, "m", "prompt", 10, 0.0)
+    second = dream.ask_any(fmt, stub.url, "m", "prompt", 10, 0.0)
+    assert fmt == {"schema": False}
+    assert first["finish"] == second["finish"] == "stop"
+    assert dream.parse_ideas(first["content"]) == [idea()]
+    # one refused request for the whole run, then none carries the schema
+    assert ["response_format" in b for b in stub.seen] == [True, False, False]
+    assert capsys.readouterr().err.count("HTTP 501") == 1
+
+
+def test_ask_any_keeps_the_schema_where_the_server_takes_it(dream, stub):
+    stub.takes_schema = True
+    fmt = {"schema": True}
+    assert dream.ask_any(fmt, stub.url, "m", "prompt", 10, 0.0)["finish"] == "stop"
+    assert fmt == {"schema": True} and len(stub.seen) == 1 and "response_format" in stub.seen[0]
+
+
+def test_ask_any_does_not_take_another_error_for_a_missing_schema(dream, stub):
+    import urllib.error
+    stub.fail_with = 500
+    fmt = {"schema": True}
+    with pytest.raises(urllib.error.HTTPError):
+        dream.ask_any(fmt, stub.url, "m", "prompt", 10, 0.0)
+    assert fmt == {"schema": True} and len(stub.seen) == 1
+
+
+def test_a_501_without_the_schema_is_an_error_not_a_loop(dream, stub):
+    import urllib.error
+    stub.fail_with = 501
+    fmt = {"schema": True}
+    with pytest.raises(urllib.error.HTTPError):
+        dream.ask_any(fmt, stub.url, "m", "prompt", 10, 0.0)
+    assert len(stub.seen) == 2      # with the schema, then once without: no third try
+
+
+def test_render_header_says_when_the_format_was_only_asked_for(dream, tmp_path):
+    header = {"date": "2026-11-29", "model": "m", "backend": "ollama", "seed": 1, "pairs": 1,
+              "band": ["50", "90"], "band_cos": [0.37, 0.51], "vault_sha": "abc"}
+    out = tmp_path / "dream.md"
+    dream.render([], [], {**header, "format": "prompt"}, out)
+    assert "format: asked in the prompt, the server has no schema output" in out.read_text()
+    dream.render([], [], {**header, "format": "schema"}, out)
+    assert "format:" not in out.read_text()
