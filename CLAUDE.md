@@ -11,9 +11,9 @@ The code that runs Claude's long-term memory: retrieval, maintenance, ideation, 
 ## Layout
 
 ```
-scripts/       retrieval: contextual-prefix (chunks), bm25-index, rerank (local llama-embedding), retrieve, recall hook; catalog (every page with its description, from frontmatter: the read protocol's fallback); address helper; endpoint-guard
-maintenance/   wiki-maintenance.sh (autofix → lint, no model since 2026-11-12), fm-validate, semantic-scan, dream + dream-claude.workflow.js, consolidation-due; tests/; README.md (the jobs are on demand: run by hand, no timers)
-eval/          run-eval.py (the gate), neighbors.py (where the answer sits when the right page returns the wrong chunk) — the gold sets they read are vault data
+scripts/       retrieval: contextual-prefix (chunks), bm25-index, rerank (local llama-embedding), retrieve, recall hook; catalog (every page with its description, from frontmatter: the read protocol's fallback); address helper; endpoint-guard; tiling-check (duplicate-page candidates, run through maintenance/run-tiling-check.sh)
+maintenance/   wiki-maintenance.sh (autofix → lint, no model since 2026-11-12), fm-validate, semantic-scan, dream + dream-claude.workflow.js, consolidate.workflow.js (the consolidation pass: drafts to scratchpad only, nothing here writes the vault), consolidation-due, run-tiling-check.sh; tests/; README.md (the jobs are on demand: run by hand, no timers)
+eval/          run-eval.py (the gate), multi-eval.py (allRequired@k over a multi-page gold set, a probe), neighbors.py (where the answer sits when the right page returns the wrong chunk) — the gold sets they read are vault data
 skills/        save (live), vault-rounds (live since 2026-11-28: maintenance, learning and dream by name, on demand, never a timer's entry point), wiki-fold (retired record); wiki-apply was removed on 2026-11-12 with the proposal pass it applied
 ```
 
