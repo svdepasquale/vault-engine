@@ -19,6 +19,7 @@
 #   2 — vault-meta directory missing and cannot be created
 #   3 — counter value corrupt or non-numeric
 #   4 — no vault at WIKI_VAULT (no wiki/ directory there); nothing is created
+#   5 — vault scan failed (unreadable directory or vanished file); the counter is neither recovered nor rebuilt
 
 set -euo pipefail
 
@@ -76,7 +77,10 @@ scan_max_c_address() {
 read_or_recover_counter() {
   if [ ! -f "$COUNTER_FILE" ]; then
     local max_c
-    max_c="$(scan_max_c_address)"
+    max_c="$(scan_max_c_address)" || {
+      echo "ERR: vault scan failed; counter not recovered" >&2
+      exit 5
+    }
     echo $((max_c + 1)) > "$COUNTER_FILE"
     echo "INFO: counter file missing; recovered from vault scan, set to $((max_c + 1))" >&2
   fi
@@ -94,7 +98,10 @@ case "$MODE" in
     read_or_recover_counter
     ;;
   --rebuild)
-    max_c="$(scan_max_c_address)"
+    max_c="$(scan_max_c_address)" || {
+      echo "ERR: vault scan failed; counter not rebuilt" >&2
+      exit 5
+    }
     echo $((max_c + 1)) > "$COUNTER_FILE"
     echo "Counter rebuilt: next = $((max_c + 1))"
     ;;
