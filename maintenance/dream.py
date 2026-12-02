@@ -135,7 +135,7 @@ def dot(a, b):
 
 def load_chunks():
     """[(page, chunk_dict, unit_vector)] for every chunk with a cached qwen3 vector."""
-    if not _scan.CACHE.is_file():           # fresh clone: chunks are tracked, the cache is not
+    if not _scan.CACHE.is_file():           # fresh clone: neither the chunks nor the embed cache are tracked
         return []
     cache = json.loads(_scan.CACHE.read_text(encoding="utf-8"))
     out = []
@@ -227,7 +227,7 @@ class NoStructuredOutput(RuntimeError):
 
 
 def ask(url, model, prompt, max_tokens, temperature, think=None, schema=True):
-    # think=None: thinking off with both switches, as in wiki-maintenance.sh —
+    # think=None: thinking off with both switches —
     # llama-server honours chat_template_kwargs.enable_thinking, LM Studio
     # ignores it for qwen3.8 and honours reasoning_effort "none" (measured
     # 2026-09-26 on LM Studio, 2026-10-03 on evo with the 27B, 2026-10-12 with
