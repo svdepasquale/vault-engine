@@ -21,7 +21,11 @@ export WIKI_VAULT="${WIKI_VAULT:-$HOME/projects/knowledge-vault}"
 VAULT_ROOT="$WIKI_VAULT"
 VAULT="$VAULT_ROOT/wiki"
 LINT_DIR="$VAULT/.lint"
-LOG="$HOME/Library/Logs/wiki-maintenance.log"
+if [ "$(uname)" = Darwin ]; then
+  LOG="$HOME/Library/Logs/wiki-maintenance.log"
+else
+  LOG="${XDG_STATE_HOME:-$HOME/.local/state}/wiki-maintenance.log"
+fi
 
 # A mistyped WIKI_VAULT must fail here: the mkdir below would make a wiki/
 # there, which the other scripts' checks would then take for a vault. Before
@@ -32,26 +36,28 @@ if [ ! -d "$VAULT" ]; then
 fi
 
 mkdir -p "$LINT_DIR" "$(dirname "$LOG")"
-exec >>"$LOG" 2>&1
+# The run's output goes to the log and to the terminal: a hand run sees its
+# own autofix_count= and findings= lines (and any traceback) without opening
+# the log, which off macOS is the only record a silent run leaves.
+exec > >(tee -a "$LOG") 2>&1
 echo "=== $(date -Iseconds) start ==="
 
-# Failure notification: any non-zero exit fires a macOS notification.
-# All output goes to the log, so without it a failed run (script crash, jq
-# syntax error in a future edit) would only show up if you happened to read
-# the log file. The ERR trap covers failing commands; an explicit abort must
-# go through die(), since `exit 1` does not fire ERR. Off macOS, osascript is
-# missing and the notifications are skipped.
+# Failure notification: any non-zero exit fires a macOS notification. It
+# covers a run started where no terminal is watching; a hand run already sees
+# the failure on its own terminal. The ERR trap covers failing commands; an
+# explicit abort must go through die(), since `exit 1` does not fire ERR. Off
+# macOS, osascript is missing and the notifications are skipped.
 on_error() {
   local exit_code=$?
   local line=${1:-?}
   echo "ERROR: line $line exit=$exit_code"
-  osascript -e "display notification \"Failed at line $line (exit $exit_code) — see ~/Library/Logs/wiki-maintenance.log\" with title \"Wiki Maintenance FAILED\" sound name \"Basso\"" 2>/dev/null || true
+  osascript -e "display notification \"Failed at line $line (exit $exit_code) — see $LOG\" with title \"Wiki Maintenance FAILED\" sound name \"Basso\"" 2>/dev/null || true
   exit "$exit_code"
 }
 trap 'on_error $LINENO' ERR
 die() {
   echo "ERROR: $1"
-  osascript -e "display notification \"$1 — see ~/Library/Logs/wiki-maintenance.log\" with title \"Wiki Maintenance FAILED\" sound name \"Basso\"" 2>/dev/null || true
+  osascript -e "display notification \"$1 — see $LOG\" with title \"Wiki Maintenance FAILED\" sound name \"Basso\"" 2>/dev/null || true
   exit 1
 }
 
