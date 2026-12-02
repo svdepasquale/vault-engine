@@ -35,7 +35,7 @@ jobs:
       - name: Install uv
         env:
           # renovate: datasource=github-releases depName=astral-sh/uv
-          UV_VERSION: 0.12.17
+          UV_VERSION: 0.13.12
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bin"
