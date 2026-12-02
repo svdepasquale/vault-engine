@@ -483,6 +483,10 @@ def main():
         if not target.is_file():
             log(f"ERR: {args.path} is not a readable file.")
             return EXIT_PAGE_MISSING
+        # relative_to() compares against the resolved VAULT_ROOT, so an explicit
+        # path keeps going only in its resolved form: one that reaches the vault
+        # through a symlink, or that carries a '..'.
+        pages = [target]
     # Filter to actual files up front so the progress counter is meaningful.
     files = [p for p in pages if p.is_file()]
     skipped_non_files = len(pages) - len(files)

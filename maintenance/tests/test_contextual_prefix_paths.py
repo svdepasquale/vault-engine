@@ -65,6 +65,29 @@ def test_a_page_moved_without_an_edit_gets_its_new_path(monkeypatch, tmp_path):
     assert [r["page_path"] for r in chunk_records(mod)] == ["wiki/sources/alpha.md"]
 
 
+def run_one(monkeypatch, mod, path):
+    monkeypatch.setattr(sys, "argv", ["contextual-prefix.py", str(path)])
+    return mod.main()
+
+
+def test_a_single_path_reaching_the_vault_through_a_symlink_is_filed_by_its_real_path(monkeypatch, tmp_path):
+    vault = tmp_path / "vault"
+    write_page(vault, "wiki/things/alpha.md", "name: alpha\ntype: entity")
+    link = tmp_path / "link"
+    link.symlink_to(vault)
+    mod = load(monkeypatch, vault)
+    assert run_one(monkeypatch, mod, link / "wiki" / "things" / "alpha.md") == 0
+    assert [r["page_path"] for r in chunk_records(mod)] == ["wiki/things/alpha.md"]
+
+
+def test_a_single_path_with_a_parent_directory_step_is_filed_without_it(monkeypatch, tmp_path):
+    vault = tmp_path / "vault"
+    write_page(vault, "wiki/things/alpha.md", "name: alpha\ntype: entity")
+    mod = load(monkeypatch, vault)
+    assert run_one(monkeypatch, mod, "wiki/../wiki/things/alpha.md") == 0
+    assert [r["page_path"] for r in chunk_records(mod)] == ["wiki/things/alpha.md"]
+
+
 def test_two_pages_with_one_address_both_stay_indexed(monkeypatch, tmp_path, capsys):
     vault = tmp_path / "vault"
     write_page(vault, "wiki/things/beta.md", "name: beta\naddress: c-000002\ntype: entity", "Penguin colonies.")
