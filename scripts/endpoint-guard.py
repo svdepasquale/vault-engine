@@ -3,8 +3,7 @@
 
 Every script that POSTs vault content over HTTP checks its URL here first:
 chunks to an embedding server (rerank.py, tiling-check.py), passage pairs to
-the semantic-scan judge, page pairs to the dream model, lint findings to the
-maintenance LLM (wiki-maintenance.sh, through the CLI below).
+the semantic-scan judge, page pairs to the dream model.
 
 A URL passes when every address its host resolves to is non-global:
 loopback, RFC 1918 LAN, the 100.64.0.0/10 shared range a tailnet hands out,
