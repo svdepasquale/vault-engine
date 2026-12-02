@@ -10,7 +10,6 @@ Findings:
 - duplicate_address: same frontmatter `address:` on multiple pages
 - stale: updated > 90 days ago; skipped for status evergreen and for the statuses that already mark a page not current (archived, superseded, deprecated, closed, decommissioned, erased), index:false, folds/
 - hot_oversize: hot.md > HOT_MAX_BYTES (7168), the budget its injecting hooks check
-- log_oversize: log.md > 500 lines (cannot fire since log.md froze at 436 lines, 2026-09-26)
 - relation_unknown_predicate: a `relations:` key outside the typed-graph vocabulary
 - relation_missing_inverse: an edge between two entity/source pages whose
   inverse predicate is not declared on the target page
@@ -20,7 +19,7 @@ Findings:
   it reads git)
 
 --brief prints one line per finding except the age/size ones (stale,
-hot_oversize, log_oversize, hub_lag), nothing when there are none: the form a
+hot_oversize, hub_lag), nothing when there are none: the form a
 session-start hook can show as is. `--brief --only PAGE...` keeps the findings
 that involve those pages (as path, referrer or declaring page; `wiki/` prefix
 optional): the form a hook uses for the pages a session just changed.
@@ -65,7 +64,7 @@ GRAPH_TYPES = {"entity", "source"}
 REL_KEY = re.compile(r"^(\s+)([A-Za-z_][\w-]*):(.*)$")
 # Age and size findings are maintenance signals, not write errors: --brief skips them.
 # hot_oversize has its live alarm in the SessionStart and Stop hooks anyway.
-BRIEF_SKIP = {"stale", "hot_oversize", "log_oversize", "hub_lag"}
+BRIEF_SKIP = {"stale", "hot_oversize", "hub_lag"}
 # Statuses the age check skips: evergreen by declaration, plus every status
 # that already marks a page as no longer current (the same set as
 # scripts/contextual-prefix.py STALE_STATUSES).
@@ -440,12 +439,6 @@ def main(brief: bool = False, only: set[str] | None = None):
         size = hot.stat().st_size
         if size > HOT_MAX_BYTES:
             findings.append({"type": "hot_oversize", "bytes": size, "max": HOT_MAX_BYTES})
-
-    logf = VAULT / "log.md"
-    if logf.exists():
-        n = len(logf.read_text().splitlines())
-        if n > 500:
-            findings.append({"type": "log_oversize", "lines": n})
 
     # log.md is excluded from the hash. Historically it was written on
     # every maintenance/apply cycle, which made the staleness gate of the

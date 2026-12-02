@@ -123,8 +123,8 @@ rm -f "$AUTOFIX_REPORT"
 
 # 2. deterministic lint (post-autofix), every finding type. `--brief` in the
 #    hooks already shows the write errors (frontmatter, links, relations) to
-#    each session; the age and size findings (stale pages, oversize hot.md or
-#    log.md) appear only in this report.
+#    each session; the age and size findings (stale pages, oversize hot.md)
+#    appear only in this report.
 REPORT="$LINT_DIR/report.json"
 "$SCRIPTS/wiki-lint.py" > "$REPORT"
 COUNT=$(jq '.findings | length' "$REPORT")
