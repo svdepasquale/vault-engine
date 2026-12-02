@@ -10,7 +10,7 @@ LOG="$HOME/Library/Logs/dragonscale-tiling.log"
 SCRIPT="$ENGINE/scripts/tiling-check.py"
 
 mkdir -p "$(dirname "$LOG")"
-exec >>"$LOG" 2>&1
+exec > >(tee -a "$LOG") 2>&1   # the run's own output, for whoever ran this, and still logged
 echo "=== $(date -Iseconds) start ==="
 
 on_error() {
@@ -33,7 +33,7 @@ case "$EMBED_URL" in http*) ;; *) EMBED_URL="http://$EMBED_URL" ;; esac
 EMBED_MODEL="${WIKI_TILING_MODEL:-nomic-embed-text:v1.5}"
 if ! curl -fsS --max-time 2 "$EMBED_URL/v1/models" >/dev/null 2>&1; then
   echo "embedding backend not reachable at $EMBED_URL, skipping (run: ollama serve)"
-  exit 0
+  exit 10
 fi
 
 # the embedding model must be loadable
@@ -41,7 +41,7 @@ if ! curl -fsS "$EMBED_URL/v1/models" | jq -e --arg m "$EMBED_MODEL" \
      '.data[] | select(.id == $m)' >/dev/null; then
   echo "model $EMBED_MODEL not present in the backend, skipping"
   echo "  (fix: ollama pull $EMBED_MODEL)"
-  exit 0
+  exit 11
 fi
 
 # embed smoke test: server up + model listed does not prove the runtime works
