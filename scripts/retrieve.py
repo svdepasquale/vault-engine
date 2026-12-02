@@ -18,8 +18,8 @@ Pipeline (v1.7):
 Loads sibling scripts as Python modules (no subprocess overhead). Falls back
 gracefully when index or rerank stage is missing:
 - If .vault-meta/bm25/index.json is absent     → exit 10 with friendly message;
-                                                  caller falls back to v1.6 legacy
-                                                  hot→index→drill read order.
+                                                  caller falls back to catalog.py
+                                                  (the read protocol's fallback).
 - If .vault-meta/chunks/ is empty              → exit 10 (same).
 - If rerank stage cannot embed (no embedder)   → no-op rerank, returns BM25 order.
 
@@ -227,7 +227,7 @@ def main():
     if not BM25_INDEX.is_file():
         log(f"ERR: no BM25 index at {BM25_INDEX}. Build it with "
             "`python3 scripts/contextual-prefix.py --all && python3 scripts/bm25-index.py build`, "
-            "or fall back to legacy hot→index→drill.")
+            "or fall back to `python3 scripts/catalog.py --names`.")
         return EXIT_NOT_PROVISIONED
     if not CHUNKS_DIR.is_dir() or not any(CHUNKS_DIR.iterdir()):
         log(f"ERR: no chunks at {CHUNKS_DIR}. Run "
