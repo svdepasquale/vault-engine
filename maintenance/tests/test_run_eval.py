@@ -85,3 +85,37 @@ def test_every_run_prints_the_coverage_line(tmp_path):
                          env={**os.environ, "WIKI_VAULT": str(vault)},
                          capture_output=True, text=True, check=True).stdout
     assert "  " + LINE in out
+
+
+FAILING_STUB = '''import json, sys
+q = sys.argv[1]
+if q == "where is b":
+    print("retrieve exploded", file=sys.stderr)
+    sys.exit(10)
+print(json.dumps({"strategy": "bm25+rerank:cosine:model-a",
+                  "candidates": [{"page": "wiki/a.md", "text": "the new fact", "score": 0.5}]}))
+'''
+
+
+def test_a_failed_retrieve_counts_in_every_metric_and_fails_the_run(tmp_path):
+    engine = tmp_path / "engine"
+    (engine / "eval").mkdir(parents=True)
+    (engine / "scripts").mkdir()
+    shutil.copy(RUN_EVAL, engine / "eval" / "run-eval.py")
+    (engine / "scripts" / "retrieve.py").write_text(FAILING_STUB, encoding="utf-8")
+    vault = tmp_path / "vault"
+    (vault / "eval").mkdir(parents=True)
+    (vault / "eval" / "goldset.json").write_text(json.dumps([
+        {"q": "where is a", "gold": ["wiki/a.md"], "current": ["new fact"], "stale": ["old fact"]},
+        {"q": "where is b", "gold": ["wiki/b.md"], "current": ["new fact"], "stale": ["old fact"]},
+    ]), encoding="utf-8")
+    out = subprocess.run([sys.executable, str(engine / "eval" / "run-eval.py")],
+                         env={**os.environ, "WIKI_VAULT": str(vault)},
+                         capture_output=True, text=True)
+    assert out.returncode != 0
+    assert "failed=1" in out.stdout
+    assert "WARN: 1 queries failed" in out.stdout
+    assert "R@1=0.50  R@3=0.50  MRR=0.500" in out.stdout     # R@3 once: the window is 3
+    assert "KU@1=0.50  KU-order=0.50  (n=2;" in out.stdout
+    misses = out.stdout.split("MISSES:", 1)[1]
+    assert "where is b" in misses

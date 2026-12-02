@@ -36,6 +36,8 @@ session's SessionEnd rebuilds it, which HEAD does not show — checked again at 
 end of the run) and the engine HEAD. Record them with any baseline row in CLAUDE.md
 §Acceptance gate: rows measured on different gold or index hashes are not
 comparable line-for-line (the 2026-07-29 baseline below is the example).
+A query whose retrieve.py run fails is a miss in every metric, the header
+says failed=K under a WARN, and the run exits 1: such a row is not a baseline.
 
 Maintaining the gold set: `eval/goldset.json` is a list of
 {"q": <realistic question>, "gold": [<page paths that answer it>]}. Pages get
@@ -253,6 +255,7 @@ pages_total = 0
 misses = []
 rows = []  # per query, for --save / --compare
 ku = []  # (q, labels) for knowledge-update items
+failed = []  # queries whose retrieve.py run failed
 degraded = False
 partial = set()     # retrieve's "model(s) X not available" lines: a fused config lost a model
 strategies = set()
@@ -265,6 +268,12 @@ for item in gold:
         cwd=VAULT, capture_output=True, text=True, timeout=180)
     if out.returncode != 0:
         print(f"FAIL rc={out.returncode} q={item['q']}\n{out.stderr[-400:]}")
+        # Scored as a miss everywhere, so R@k and the KU/A rows share one n.
+        # Not in `rows`: --compare lists it as missing from this run.
+        failed.append(item["q"])
+        if item.get("current"):
+            ku.append((item["q"], "-" * TOP))
+        misses.append((item["q"], item["gold"], []))
         continue
     d = json.loads(out.stdout)
     if "noop" in d.get("strategy", ""):
@@ -293,6 +302,9 @@ for item in gold:
         misses.append((item["q"], item["gold"], pages))
 
 n = len(gold)
+if failed:
+    print(f"WARN: {len(failed)} queries failed (FAIL above), so these numbers are not "
+          "comparable: each one is scored as a miss.\n")
 if _index_sha() != INDEX_SHA:
     print(f"WARN: the index was rebuilt during this run ({INDEX_SHA} → {_index_sha()}): "
           "the queries did not all see the same corpus.\n")
@@ -306,10 +318,11 @@ if partial:
         print(f"  {line}")
     print()
 print(f"retrieve.py --top {TOP}   gold={GOLD.name} sha256:{GOLD_SHA}   n={n}   vault={HEAD}   "
-      f"index={INDEX_SHA}   engine={ENGINE_HEAD}")
+      f"index={INDEX_SHA}   engine={ENGINE_HEAD}" + (f"   failed={len(failed)}" if failed else ""))
 print(f"  strategy={', '.join(sorted(strategies)) or 'none'}")
 print(f"  {COVERAGE}")
-print(f"  R@1={r1/n:.2f}  R@3={r3/n:.2f}  R@{TOP}={rk/n:.2f}  MRR={mrr/n:.3f}")
+print(f"  R@1={r1/n:.2f}  R@3={r3/n:.2f}  " + (f"R@{TOP}={rk/n:.2f}  " if TOP != 3 else "")
+      + f"MRR={mrr/n:.3f}")
 print(f"  avg_chars={chars/n:.0f} (~{chars/n/4:.0f} tokens)  "
       f"avg_distinct_pages={pages_total/n:.2f}")
 print(f"  elapsed={time.time()-t0:.0f}s")
@@ -362,3 +375,5 @@ if prev is not None:
         print(f"    missing from this run (FAIL above?): {q}")
     for q in sorted(now - set(before)):
         print(f"    not in {COMPARE.name}: {q}")
+if failed:
+    sys.exit(1)
