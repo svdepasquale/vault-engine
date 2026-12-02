@@ -272,16 +272,21 @@ def main():
         except Exception as e:
             r = {"content": "", "finish": f"error: {e}", "secs": None}
         verdict = parse(r["content"])
+        # A relation that is missing, null or not a string is unreadable: label
+        # it UNPARSED rather than letting it break the formatting below.
+        rel = (verdict or {}).get("relation")
+        rel = rel if isinstance(rel, str) else "UNPARSED"
         ok_quotes = None
-        if verdict and verdict.get("relation") in ("contradiction", "stale", "duplicate"):
+        if rel in ("contradiction", "stale", "duplicate"):
             qa, qb = verdict.get("quote_a", ""), verdict.get("quote_b", "")
-            ok_quotes = bool(qa and qb and norm(qa) in norm(ta) and norm(qb) in norm(tb))
+            # Only strings can be checked verbatim; a list or number is not a quote.
+            ok_quotes = bool(isinstance(qa, str) and isinstance(qb, str)
+                             and qa and qb and norm(qa) in norm(ta) and norm(qb) in norm(tb))
         rec = {"n": k, "cos": round(s, 3), "page_a": pa, "page_b": pb,
                "chunk_a": da["_id"], "chunk_b": db["_id"], "linked": linked,
                "verdict": verdict, "quotes_verbatim": ok_quotes, **{k2: r[k2] for k2 in r if k2 != "content"},
                "raw": r["content"][:2000] if not verdict else None}
         results.append(rec)
-        rel = verdict.get("relation") if verdict else "UNPARSED"
         print(f"[{k}/{len(pairs)}] {s:.3f} {rel:13} quotes={ok_quotes} {r.get('secs')}s "
               f"finish={r.get('finish')} {pa} <> {pb}", flush=True)
         if args.json:
@@ -314,7 +319,8 @@ def main():
     secs = [r["secs"] for r in results if r.get("secs")]
     rels = {}
     for r in results:
-        rel = r["verdict"].get("relation") if r["verdict"] else "UNPARSED"
+        rel = (r["verdict"] or {}).get("relation")
+        rel = rel if isinstance(rel, str) else "UNPARSED"
         rels[rel] = rels.get(rel, 0) + 1
     print(json.dumps({"pairs": len(results), "relations": rels, "kept": len(keep),
                       "missing_links": len(links),
