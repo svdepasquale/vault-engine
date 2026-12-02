@@ -23,7 +23,7 @@ def page(tmp_path, name, frontmatter):
 
 
 def records(mod, path):
-    out = mod.process_page(path, force_synthetic=True)
+    out = mod.process_page(path)
     chunk_dir = mod.CHUNKS_DIR / out["address"]
     return out, [json.loads(f.read_text(encoding="utf-8")) for f in sorted(chunk_dir.glob("chunk-*.json"))]
 
