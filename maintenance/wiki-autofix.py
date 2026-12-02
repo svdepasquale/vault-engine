@@ -77,7 +77,12 @@ def fix_page(path: Path) -> list[str]:
     """Return list of field names that were added. Mutates file in place."""
     if path.name in SKIP_PAGES:
         return []
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        # undecodable page → don't touch, leave for human review
+        # (one such page must not abort the whole pass before the lint)
+        return []
     m = FRONTMATTER_RE.match(text)
     if not m:
         return []  # no frontmatter at all → leave for review

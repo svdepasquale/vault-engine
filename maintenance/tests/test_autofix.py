@@ -122,6 +122,19 @@ def test_malformed_yaml_skipped(autofix_module):
     assert added == []
 
 
+def test_undecodable_page_skipped(autofix_module):
+    """A page with a non-UTF-8 byte is left untouched, not a crash: the pass
+    still fixes the other pages."""
+    mod, vault = autofix_module
+    bad = vault / "entities/bad.md"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_bytes(b"---\nname: Caf\xe9\ntype: entity\ntags: []\n---\nbody\n")
+    good = vault / "entities/foo.md"
+    write(good, "---\nname: Foo\n---\nbody\n")
+    assert mod.fix_page(bad) == []
+    assert "type" in mod.fix_page(good)
+
+
 def test_adds_tags_when_missing(autofix_module):
     mod, vault = autofix_module
     f = vault / "entities/foo.md"
