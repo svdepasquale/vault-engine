@@ -8,10 +8,11 @@ name: ci-security
 # must not hide an actionlint error, and one red check should still tell you
 # about the other two on the same run.
 #
-# No Renovate in this repo (it would need a PAT the repo does not have): the
-# tool versions below and every action SHA are bumped by hand. The
-# `# renovate:` annotations stay, identical to vault-explorer, so the pins are
-# greppable across repos and a future Renovate setup picks them up as is.
+# No Renovate in this repo: it is not onboarded here, which is a choice rather
+# than a missing credential (an App-based Renovate install needs no PAT in the
+# repo). So the tool versions below and every action SHA are bumped by hand.
+# The `# renovate:` annotations stay, identical to vault-explorer, so the pins
+# are greppable across repos and an onboarding picks them up as is.
 
 on:
   pull_request:
