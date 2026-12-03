@@ -61,3 +61,46 @@ def test_the_eval_prints_the_ranking_ceiling(monkeypatch, tmp_path, capsys):
     assert mod.evaluate(str(gold)) == 0
     out = capsys.readouterr().out
     assert "ranking ceiling (expected page among the top 2 distinct pages, no threshold, feature qwen): 1/2" in out
+
+
+def sweep_gold(tmp_path):
+    gold = tmp_path / "gold.json"
+    gold.write_text(json.dumps([{"id": "p1", "kind": "positive", "prompt": "where does the alpha service run",
+                                  "expected_pages": ["wiki/a.md"]}]), encoding="utf-8")
+    return str(gold)
+
+
+@pytest.mark.parametrize("feature", ["qwen", "mean"])
+def test_the_sweep_prints_only_the_features_that_can_differ(monkeypatch, tmp_path, capsys, feature):
+    """With only the qwen cosine in the results, nomic is silent at every threshold
+    and mean repeats qwen: neither gets rows."""
+    monkeypatch.setenv("WIKI_RECALL_FEATURE", feature)
+    mod = load(monkeypatch, tmp_path)
+    pool = [{"page": "wiki/a.md", "text": "t", "cosine": {mod.QWEN: 0.60}}]
+    monkeypatch.setattr(mod, "retrieve", lambda query: {"strategy": "bm25+rerank:cosine:x", "candidates": pool})
+    assert mod.evaluate(sweep_gold(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert sum(1 for line in out.splitlines() if line.startswith("qwen")) == 21
+    assert not [line for line in out.splitlines() if line.startswith(("nomic", "mean"))]
+
+
+@pytest.mark.parametrize("feature, silent", [("nomic", True), ("mean", False)])
+def test_the_feature_warning_says_silent_only_when_the_feature_scores_nothing(monkeypatch, tmp_path, capsys, feature, silent):
+    """nomic has no pointer at all; mean still scores the one model that is there."""
+    monkeypatch.setenv("WIKI_RECALL_FEATURE", feature)
+    mod = load(monkeypatch, tmp_path)
+    pool = [{"page": "wiki/a.md", "text": "t", "cosine": {mod.QWEN: 0.60}}]
+    monkeypatch.setattr(mod, "retrieve", lambda query: {"strategy": "bm25+rerank:cosine:x", "candidates": pool})
+    assert mod.evaluate(sweep_gold(tmp_path)) == 0
+    err = capsys.readouterr().err
+    assert ("stays silent" in err) is silent
+
+
+def test_an_unexpected_feature_value_sweeps_like_qwen(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("WIKI_RECALL_FEATURE", "qwen3")
+    mod = load(monkeypatch, tmp_path)
+    pool = [{"page": "wiki/a.md", "text": "t", "cosine": {mod.QWEN: 0.60}}]
+    monkeypatch.setattr(mod, "retrieve", lambda query: {"strategy": "bm25+rerank:cosine:x", "candidates": pool})
+    assert mod.evaluate(sweep_gold(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert sum(1 for line in out.splitlines() if line.startswith("qwen")) == 21

@@ -245,9 +245,29 @@ def evaluate(gold_path, cache_path=None):
                   and {c["page"] for c in pick(res, float("-inf"))} & set(item["expected_pages"]))
     print(f"ranking ceiling (expected page among the top {MAX_POINTERS} distinct pages, "
           f"no threshold, feature {FEATURE}): {ceiling}/{kinds['positive']}")
+    # Which models the retrieved candidates actually carry a cosine for. A model
+    # none of them carries scores None everywhere, and a mean over a single model
+    # is that model's rows again: the sweep and the feature warning follow from it.
+    carried = {k for _, res in rows if res for c in res.get("candidates", []) for k in (c.get("cosine") or {})}
+    needed = {"qwen": {QWEN}, "nomic": {NOMIC}, "mean": {QWEN, NOMIC}}
+    short = {QWEN: "qwen", NOMIC: "nomic"}
+    want = needed.get(FEATURE, {QWEN})   # feature()'s fallthrough: unknown values score the qwen cosine
+    if not carried & want:
+        print(f"warning: feature {FEATURE} needs "
+              f"{', '.join(sorted(short.get(m, m) for m in want))}, which no candidate carries: "
+              f"the hook stays silent whatever the threshold", file=sys.stderr)
+    elif FEATURE == "mean" and not needed["mean"] <= carried:
+        only = short[next(iter(needed["mean"] & carried))]
+        print(f"note: feature mean averages a single model ({only}): its rows are the {only} rows",
+              file=sys.stderr)
+    sweeps = [w for w in ("qwen", "nomic", "mean")
+              if carried & needed[w] and (w != "mean" or needed["mean"] <= carried)]
+    if not sweeps:
+        print("no candidate carries a cosine to sweep")
+        return 0
     print("feature  thr   | pos: hit  wrong  silent | neg+trivial: injected | precision  recall  | avg ctx chars")
     best = None
-    for which in ("qwen", "nomic", "mean"):
+    for which in sweeps:
         for thr in [round(0.40 + 0.02 * k, 2) for k in range(21)]:
             hit = wrong = silent = neg_inj = n_inj = ctx = 0
             for item, res in rows:
