@@ -39,7 +39,11 @@ mkdir -p "$LINT_DIR" "$(dirname "$LOG")"
 # The run's output goes to the log and to the terminal: a hand run sees its
 # own autofix_count= and findings= lines (and any traceback) without opening
 # the log, which off macOS is the only record a silent run leaves.
-exec > >(tee -a "$LOG") 2>&1
+# tee ignores SIGPIPE: when the reader closes early (`... | head -1`) tee
+# would die of it and the script's next echo into the dead pipe would kill
+# the run with exit 141 mid-way; ignored, tee stays alive and the log keeps
+# every line, even the ones it could not write to the terminal.
+exec > >(trap '' PIPE; tee -a "$LOG") 2>&1
 echo "=== $(date -Iseconds) start ==="
 
 # Failure notification: any non-zero exit fires a macOS notification. It
