@@ -101,29 +101,73 @@ fi
 
 # 1. deterministic safe autofix (whitelist: name/type/tags inferred
 #    from path + existing frontmatter; never touches description or
-#    content). Committed right here, limited to the fixed files, with the
-#    summary in the message: git log is the operation log since 2026-09-26
-#    (log.md is frozen).
+#    content). Committed right here, limited to the fixed files that were
+#    clean before the run, with their summary in the message: git log is the
+#    operation log since 2026-09-26 (log.md is frozen).
+#    A page that was already modified, staged, renamed or untracked under
+#    wiki/ belongs to a session still writing it, and a commit takes the whole
+#    file: its fix stays on disk, uncommitted, for that session's own commit.
+#    The snapshot is taken before the autofix writes anything.
 AUTOFIX_REPORT=$(mktemp)
-trap 'rm -f "$AUTOFIX_REPORT"' EXIT
+DIRTY_RAW=$(mktemp)
+trap 'rm -f "$AUTOFIX_REPORT" "$DIRTY_RAW"' EXIT
+DIRTY=()
+DIRTY_KNOWN=1
+if git -C "$VAULT_ROOT" status --porcelain=v1 -z --untracked-files=all -- wiki > "$DIRTY_RAW" 2>/dev/null; then
+  # Entries are "XY path", NUL-terminated and unquoted; a rename or copy
+  # carries its source path as one more field.
+  while IFS= read -r -d '' entry; do
+    DIRTY+=("${entry:3}")
+    case "${entry:0:2}" in
+      R* | C* | ?R | ?C) IFS= read -r -d '' entry && DIRTY+=("$entry") ;;
+    esac
+  done < "$DIRTY_RAW"
+else
+  DIRTY_KNOWN=0
+fi
+is_dirty() {
+  local d
+  for d in ${DIRTY[@]+"${DIRTY[@]}"}; do
+    if [ "$d" = "$1" ]; then return 0; fi
+  done
+  return 1
+}
 "$SCRIPTS/wiki-autofix.py" > "$AUTOFIX_REPORT"
 AUTOFIX_COUNT=$(jq '.fixed_count' "$AUTOFIX_REPORT")
 echo "autofix_count=$AUTOFIX_COUNT"
 if [ "$AUTOFIX_COUNT" -gt 0 ]; then
-  SUMMARY=$(jq -r '.fixed | map((.path | sub("\\.md$"; "")) + " (" + (.fields | join(",")) + ")") | join("; ")' "$AUTOFIX_REPORT")
   # Paths are relative to wiki/. The commit names them, so it never takes
   # what another session has staged. Push is left to step 4 or to the
   # caller's session-end hook, which pushes any commit ahead of origin.
   FIXED_PATHS=()
-  while IFS= read -r p; do FIXED_PATHS+=("wiki/$p"); done < <(jq -r '.fixed[].path' "$AUTOFIX_REPORT")
-  if git -C "$VAULT_ROOT" add -- "${FIXED_PATHS[@]}" \
-     && git -C "$VAULT_ROOT" commit -q -m "wiki-autofix: $AUTOFIX_COUNT frontmatter fix(es)" -m "$SUMMARY" -- "${FIXED_PATHS[@]}"; then
-    echo "git: autofix committed"
-  else
-    echo "git: autofix commit failed (non-fatal; the session-end auto-commit will sweep it)"
+  FIXED_NOTES=()
+  LEFT=0
+  while IFS= read -r p && IFS= read -r note; do
+    if [ "$DIRTY_KNOWN" = 0 ] || is_dirty "wiki/$p"; then
+      LEFT=$((LEFT + 1))
+    else
+      FIXED_PATHS+=("wiki/$p")
+      FIXED_NOTES+=("$note")
+    fi
+  done < <(jq -r '.fixed[] | .path, ((.path | sub("\\.md$"; "")) + " (" + (.fields | join(",")) + ")")' "$AUTOFIX_REPORT")
+  if [ "$DIRTY_KNOWN" = 0 ]; then
+    echo "git: vault status unreadable, autofix of $LEFT page(s) left uncommitted"
+  elif [ "$LEFT" -gt 0 ]; then
+    echo "git: autofix of $LEFT dirty page(s) left to the session-end commit"
+  fi
+  # With no path left, `git commit --` would commit the whole index.
+  if [ "${#FIXED_PATHS[@]}" -gt 0 ]; then
+    SUMMARY=$(printf '%s; ' "${FIXED_NOTES[@]}")
+    SUMMARY=${SUMMARY%; }
+    if git -C "$VAULT_ROOT" add -- "${FIXED_PATHS[@]}" \
+       && git -C "$VAULT_ROOT" commit -q -m "wiki-autofix: ${#FIXED_PATHS[@]} frontmatter fix(es)" -m "$SUMMARY" -- "${FIXED_PATHS[@]}"; then
+      echo "git: autofix committed"
+    else
+      echo "git: autofix commit failed (non-fatal; the session-end auto-commit will sweep it)"
+    fi
   fi
 fi
-rm -f "$AUTOFIX_REPORT"
+rm -f "$AUTOFIX_REPORT" "$DIRTY_RAW"
 
 # 2. deterministic lint (post-autofix), every finding type. `--brief` in the
 #    hooks already shows the write errors (frontmatter, links, relations) to
@@ -155,9 +199,10 @@ fi
 
 echo "=== done ==="
 
-# 4. push. The run's tracked writes are step 1's autofix pages, committed
-#    there by name, and step 2's .vault-meta/last-maintenance, left
-#    uncommitted like any leftover; everything else lands in the ignored .lint/.
+# 4. push. The run's tracked writes are step 1's autofix pages, the clean
+#    ones committed there by name and the already dirty ones left on disk,
+#    and step 2's .vault-meta/last-maintenance, left uncommitted like any
+#    leftover; everything else lands in the ignored .lint/.
 #    Until 2026-10-28 this step also staged `git add -A -- wiki .vault-meta`
 #    and committed it, but by then a dirty tree could only hold another live
 #    session's edits, possibly half-written, which went out under this run's
