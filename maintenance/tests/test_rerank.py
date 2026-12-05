@@ -260,3 +260,22 @@ def test_gguf_dir_variable_is_the_only_place_when_set(monkeypatch, tmp_path):
     mod, _ = load(monkeypatch, tmp_path, "off")
     assert mod.GGUF_DIRS == [tmp_path / "models"]
     assert mod.gguf_path("ce.gguf") == tmp_path / "models" / "ce.gguf"
+
+
+def test_http_backend_matches_the_ids_it_actually_serves(monkeypatch, tmp_path):
+    """Served ids keep their tag: a bare config name stands for that model's Ollama :latest."""
+    monkeypatch.setenv("WIKI_EMBED_URL", "http://127.0.0.1:11434")
+
+    def picked(config, served, name):
+        root = tmp_path / name
+        root.mkdir()
+        monkeypatch.setenv("WIKI_EMBED_MODEL", config)
+        mod, _ = load(monkeypatch, root, "off")
+        monkeypatch.setattr(mod, "backend_alive", lambda url: (True, served))
+        return mod.pick_backend(False)[1]
+
+    assert picked(QWEN, [QWEN], "bare") == [QWEN]                    # LM Studio-style id, no tag
+    assert picked("nomic-embed-text", ["nomic-embed-text"], "exact") == ["nomic-embed-text"]
+    assert picked("nomic-embed-text", ["nomic-embed-text:latest"], "tagged") == ["nomic-embed-text"]
+    assert picked("nomic-embed-text:v1.5", ["nomic-embed-text:v1.5"], "own") == ["nomic-embed-text:v1.5"]
+    assert picked("nomic-embed-text", ["other-model:latest"], "absent") == []

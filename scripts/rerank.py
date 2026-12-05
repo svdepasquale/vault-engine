@@ -375,7 +375,9 @@ def pick_backend(allow_remote):
     alive, models = backend_alive(url)
     if not alive:
         return None, [], url
-    return "http", [m for m in MODELS if m.split(":")[0] in models], url
+    # Served ids keep their tag: Ollama lists "model:latest", LM Studio bare
+    # names. A bare configured name stands for that model's implicit :latest.
+    return "http", [m for m in MODELS if m in models or f"{m}:latest" in models], url
 BACKEND_TIMEOUT_SEC = 3
 EMBED_TIMEOUT_SEC = 30
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
