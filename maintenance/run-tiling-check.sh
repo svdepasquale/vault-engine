@@ -6,11 +6,20 @@ set -euo pipefail
 ENGINE="$(cd "$(dirname "$0")/.." && pwd)"   # <vault-engine>/maintenance/..
 export WIKI_VAULT="${WIKI_VAULT:-$HOME/projects/knowledge-vault}"
 VAULT="$WIKI_VAULT"
-LOG="$HOME/Library/Logs/dragonscale-tiling.log"
+if [ "$(uname)" = Darwin ]; then
+  LOG="$HOME/Library/Logs/dragonscale-tiling.log"
+else
+  LOG="${XDG_STATE_HOME:-$HOME/.local/state}/dragonscale-tiling.log"
+fi
 SCRIPT="$ENGINE/scripts/tiling-check.py"
 
 mkdir -p "$(dirname "$LOG")"
-exec > >(tee -a "$LOG") 2>&1   # the run's own output, for whoever ran this, and still logged
+# The run's own output, for whoever ran this, and still logged.
+# tee ignores SIGPIPE: when the reader closes early (`... | head -1`) tee
+# would die of it and the script's next echo into the dead pipe would kill
+# the run with exit 141 mid-way; ignored, tee stays alive and the log keeps
+# every line, even the ones it could not write to the terminal.
+exec > >(trap '' PIPE; tee -a "$LOG") 2>&1
 echo "=== $(date -Iseconds) start ==="
 
 on_error() {
