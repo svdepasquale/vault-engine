@@ -38,6 +38,7 @@ QWEN = "text-embedding-qwen3-embedding-0.6b"
 
 
 def load(monkeypatch, tmp_path, mode):
+    # mode None leaves WIKI_CE out of the environment, so the module's own default applies.
     fake = tmp_path / "llama-embedding"
     fake.write_text(FAKE)
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
@@ -46,7 +47,10 @@ def load(monkeypatch, tmp_path, mode):
     monkeypatch.setenv("WIKI_LLAMA_EMBEDDING", str(fake))
     monkeypatch.setenv("WIKI_GGUF_DIR", str(tmp_path / "models"))
     monkeypatch.setenv("WIKI_CE_GGUF", "ce.gguf")
-    monkeypatch.setenv("WIKI_CE", mode)
+    if mode is None:
+        monkeypatch.delenv("WIKI_CE", raising=False)
+    else:
+        monkeypatch.setenv("WIKI_CE", mode)
     monkeypatch.setenv("WIKI_VAULT", str(tmp_path / "vault"))
     spec = importlib.util.spec_from_file_location("rerank_under_test", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
@@ -54,8 +58,16 @@ def load(monkeypatch, tmp_path, mode):
     return mod, fake
 
 
-def test_off_by_default(monkeypatch, tmp_path):
+def test_wiki_ce_off_disables_the_cross_encoder(monkeypatch, tmp_path):
     mod, _ = load(monkeypatch, tmp_path, "off")
+    assert not mod.ce_enabled()
+
+
+def test_cross_encoder_is_off_when_wiki_ce_is_unset(monkeypatch, tmp_path):
+    # The off-by-default decision lives in the module: with no WIKI_CE in the
+    # environment the recall-hook path runs no cross-encoder stage.
+    mod, _ = load(monkeypatch, tmp_path, None)
+    assert mod.CE_MODE == "off"
     assert not mod.ce_enabled()
 
 
