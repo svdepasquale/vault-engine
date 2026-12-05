@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -84,14 +85,27 @@ def retrieve(query):
     # The query goes over stdin, not argv: argv is visible to every process
     # (ps) and to endpoint-security agents that log command lines, and this
     # is raw user prompt text.
-    proc = subprocess.run(
+    # The rerank step inside retrieve.py spawns llama-embedding, which outlives
+    # retrieve.py when only retrieve.py is killed, holding the model with nobody
+    # left to enforce its time limit. A new session makes retrieve.py the group
+    # leader, so a timeout can kill the whole tree.
+    proc = subprocess.Popen(
         [sys.executable, str(RETRIEVE), "-", "--top", "5", "--chunks",
          "--compact", "--scores"],
-        input=query.encode("utf-8"),
-        capture_output=True, timeout=RETRIEVE_TIMEOUT_SEC, cwd=str(VAULT_ROOT))
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start_new_session=True, cwd=str(VAULT_ROOT))
+    try:
+        out, _ = proc.communicate(input=query.encode("utf-8"), timeout=RETRIEVE_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        raise
     if proc.returncode != 0:
         raise RuntimeError(f"retrieve.py exit {proc.returncode}")
-    return json.loads(proc.stdout)
+    return json.loads(out)
 
 
 def feature(cand, which=None):

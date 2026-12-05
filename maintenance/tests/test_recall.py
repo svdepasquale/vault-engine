@@ -6,6 +6,7 @@ import io
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,27 @@ def test_a_failed_retrieve_leaves_an_error_line(monkeypatch, tmp_path, capsys, f
     assert rec["action"] == "error"
     assert rec["reason"] == type(failure).__name__
     assert rec["pages"] == [] and isinstance(rec["ms"], int)
+
+
+def test_a_retrieve_timeout_kills_the_child_process_too(monkeypatch, tmp_path):
+    """retrieve.py's rerank spawns a grandchild (llama-embedding); a timeout
+    kills the whole process group, so no orphan keeps holding the model."""
+    mod = load(monkeypatch, tmp_path)
+    marker = "recall-timeout-grandchild"
+    stub = tmp_path / "stub-retrieve.py"
+    stub.write_text("import subprocess, time\n"
+                    "subprocess.Popen(['bash', '-c', 'exec -a " + marker + " sleep 30'])\n"
+                    "time.sleep(30)\n", encoding="utf-8")
+    monkeypatch.setattr(mod, "RETRIEVE", stub)
+    monkeypatch.setattr(mod, "RETRIEVE_TIMEOUT_SEC", 1)
+    with pytest.raises(subprocess.TimeoutExpired):
+        mod.retrieve("how is the backup scheduled every night")
+    for _ in range(50):                      # reaping the killed group takes a moment
+        running = subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False)
+        if running.returncode != 0:
+            break
+        time.sleep(0.1)
+    assert running.returncode != 0           # no process left with that argv0
 
 
 def test_the_eval_prints_the_ranking_ceiling(monkeypatch, tmp_path, capsys):
