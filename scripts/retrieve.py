@@ -26,7 +26,7 @@ gracefully when index or rerank stage is missing:
 Output schema (JSON to stdout):
 {
   "query": "...",
-  "strategy": "bm25+rerank:cosine:llamacpp2/text-embedding-qwen3-embedding-0.6b" | "bm25+noop-…",
+  "strategy": "bm25+rerank:cosine:llamacpp2/text-embedding-qwen3-embedding-0.6b" | "bm25+rerank:noop-<reason>" | "bm25-only",
   "top_k": 5,
   "candidates": [
     {
