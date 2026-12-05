@@ -1,11 +1,11 @@
-"""Pytest suite for semantic-scan.py — --dump's output and its date stamp only.
-Pair selection reads the vault's embed cache and the judge is a model call;
-neither is exercised here.
+"""Pytest suite for semantic-scan.py — --dump's output and its date stamp, and
+how a passage is joined to its neighbouring chunks. Pair selection reads the
+vault's embed cache and the judge is a model call; neither is exercised here.
 
 Run: <engine>/maintenance/run-tests.sh
 """
 from __future__ import annotations
-import importlib.util, re
+import importlib.util, json, re
 from pathlib import Path
 
 
@@ -45,3 +45,38 @@ def test_dump_writes_the_pairs_and_stamps_the_round(tmp_path, monkeypatch):
     stamp = (tmp_path / ".vault-meta" / "last-learning").read_text(encoding="utf-8")
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d\n", stamp)
     assert not (tmp_path / "wiki" / ".lint" / ".last-learning").exists()   # the old untracked stamp
+
+
+def chunks(folder, texts):
+    folder.mkdir(parents=True)
+    for i, text in enumerate(texts):
+        (folder / f"chunk-{i:03d}.json").write_text(json.dumps({"raw_text": text}), encoding="utf-8")
+
+
+def test_with_neighbours_shows_the_overlap_between_chunks_once(tmp_path, monkeypatch):
+    (tmp_path / "wiki").mkdir()
+    scan = load(monkeypatch, tmp_path)
+    tail1 = "The backup job runs at boot behind a reachability wait."
+    tail2 = "Its key lives in the password manager and nowhere else."
+    first = "First paragraph of the page.\n\n" + tail1
+    second = tail1 + "\n\nSecond chunk's own paragraph. " + tail2      # as the chunker writes it: tail, blank line, new text
+    third = tail2 + "\n\nThird chunk's own paragraph."
+    chunks(tmp_path / "c", [first, second, third])
+    d = {"_path": tmp_path / "c" / "chunk-001.json", "raw_text": second}
+
+    text = scan.with_neighbours(d)
+
+    assert text.count(tail1) == 1 and text.count(tail2) == 1
+    assert text == ("First paragraph of the page.\n\n" + tail1 + "\n\nSecond chunk's own paragraph. " + tail2
+                    + "\n\nThird chunk's own paragraph.")
+
+
+def test_with_neighbours_leaves_chunks_without_an_overlap_as_they_are(tmp_path, monkeypatch):
+    (tmp_path / "wiki").mkdir()
+    scan = load(monkeypatch, tmp_path)
+    chunks(tmp_path / "c", ["Alpha paragraph.", "Beta paragraph.", "Gamma paragraph."])
+    d = {"_path": tmp_path / "c" / "chunk-000.json", "raw_text": "Alpha paragraph."}
+
+    assert scan.with_neighbours(d) == "Alpha paragraph.\n\nBeta paragraph."
+    assert scan.without_overlap("ends with a short tail", "tail and then more") == "tail and then more"   # under 20 characters: not a seed
+

@@ -137,18 +137,37 @@ def load_pairs(limit, min_cos):
     return out
 
 
+def without_overlap(prev, text, least=20):
+    """`text` without the opening block that repeats the end of `prev`.
+
+    The chunker seeds every chunk with the tail of the one before (up to
+    WIKI_CHUNK_OVERLAP_CHARS, never under 20 once snapped to a boundary), so
+    two consecutive chunks joined as they are show that tail twice in a row.
+    A judge reads the repeat as the page saying a thing twice: on 2026-12-05
+    five of thirteen proposals on twenty pairs rested on it."""
+    for k in range(min(len(prev), len(text)), least - 1, -1):
+        if prev.endswith(text[:k]):
+            return text[k:].lstrip("\n")
+    return text
+
+
 def with_neighbours(d):
-    """The chunk plus its previous and next chunk of the same page. Pilot 1:
-    in 2 of 6 misses the contradicting line sat in the neighbouring chunk."""
+    """The chunk plus its previous and next chunk of the same page, the
+    overlap between consecutive chunks shown once. Pilot 1: in 2 of 6 misses
+    the contradicting line sat in the neighbouring chunk."""
     p = d["_path"]
-    parts = []
+    parts, prev = [], ""
     for off in (-1, 0, 1):
         m = re.match(r"chunk-(\d+)", p.stem)
         q = p.parent / f"chunk-{int(m.group(1)) + off:03d}.json" if m else p
         if off and (not m or not q.is_file()):
             continue
         dd = d if off == 0 else json.loads(q.read_text(encoding="utf-8"))
-        parts.append(dd.get("raw_text", ""))
+        raw = dd.get("raw_text", "")
+        text = without_overlap(prev, raw) if prev else raw
+        if text:
+            parts.append(text)
+        prev = raw or prev
     return "\n\n".join(parts)
 
 
