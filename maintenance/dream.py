@@ -14,7 +14,7 @@ related but not linked and asks for ideas neither page contains. Stages:
    archive-like pages are never seeds; ~~struck-through~~ text is replaced by
    "[superseded]" so a dead plan is not built on.
 2. Dream: a local generative model (Qwen3.8-Flash-Next on a remote
-   llama-server or Qwen3.8 27B in Ollama, thinking off unless --think)
+   llama-server or Qwen4 35B-A3B in Ollama, thinking off unless --think)
    gets each page's description plus the chunk that bridges to the other
    page, and returns 0-2 ideas as JSON, each quoting both passages. The
    shape is enforced with a JSON schema where the server can; where it
@@ -59,7 +59,7 @@ _rerank = _scan._rerank
 QWEN = "text-embedding-qwen3-embedding-0.6b"
 
 BACKENDS = {
-    "ollama": ("http://127.0.0.1:11434", "qwen3.8:27b-nvfp4"),
+    "ollama": ("http://127.0.0.1:11434", "qwen4:35b-a3b-nvfp4"),
     # URL from WIKI_DREAM_EVO_URL or WIKI_LINT_EVO_URL (the same box), e.g. http://<llm-box>:8080
     "evo": (os.environ.get("WIKI_DREAM_EVO_URL") or os.environ.get("WIKI_LINT_EVO_URL") or "", "Qwen3.8-Flash-Next"),
 }
