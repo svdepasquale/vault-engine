@@ -75,11 +75,14 @@ def test_skip_if_no_frontmatter(autofix_module):
     assert mod.fix_page(f) == []
 
 
-def test_skip_skip_pages(autofix_module):
+@pytest.mark.parametrize("name", ["log.md", "hot.md", "index.md", "overview.md", "WIKI.md"])
+def test_skip_skip_pages(autofix_module, name):
     mod, vault = autofix_module
-    f = vault / "log.md"
-    write(f, "---\n---\nbody\n")
+    f = vault / name
+    text = "---\ntitle: Log\n---\nbody\n"
+    write(f, text)
     assert mod.fix_page(f) == []
+    assert f.read_text() == text
 
 
 def test_idempotent(autofix_module):
