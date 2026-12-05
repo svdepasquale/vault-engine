@@ -343,6 +343,9 @@ def local_embed_batch(model, texts):
     If the batch fails, retry text by text so one bad chunk costs only its own
     vector (None) instead of dropping the whole query to BM25 order. Callers
     treat the first text (the query) as mandatory.
+
+    A run that times out is a backend that hung, not a bad text: every retry
+    would time out too, so it is raised after the one run it took.
     """
     if not texts:
         return []
@@ -351,7 +354,9 @@ def local_embed_batch(model, texts):
     clean = [((t.replace(LOCAL_SEP, " ")[:LOCAL_MAX_CHARS]) or " ") for t in texts]
     try:
         return _run_llama_embedding(model, clean)
-    except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired:
+        raise
+    except (RuntimeError, ValueError) as e:
         if len(clean) == 1:
             raise
         log(f"batch embed failed ({model}): {e} — retrying text by text")
@@ -359,7 +364,9 @@ def local_embed_batch(model, texts):
     for t in clean:
         try:
             out.append(_run_llama_embedding(model, [t])[0])
-        except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+        except subprocess.TimeoutExpired:
+            raise
+        except (RuntimeError, ValueError) as e:
             log(f"embed failed for one text ({model}): {e}")
             out.append(None)
     return out
@@ -810,6 +817,13 @@ def embed_all(allow_remote, batch=64):
             try:
                 vecs = (local_embed_batch(model, texts) if kind == "local"
                         else [embed_one(url, model, t) for t in texts])
+            except subprocess.TimeoutExpired:
+                # the backend hung: the batches left would each wait the full
+                # timeout, so this model stops here and the vectors embedded
+                # so far are still saved
+                log(f"embed-all: batch {i // batch} timed out after "
+                    f"{LOCAL_TIMEOUT_SEC}s ({model}) — stopping this model")
+                break
             except Exception as e:
                 log(f"embed-all: batch {i // batch} failed ({model}): {e}")
                 continue

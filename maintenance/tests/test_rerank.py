@@ -1,6 +1,6 @@
 """Pytest suite for scripts/rerank.py's dense candidates and cross-encoder arm (fakes, no model)."""
 from __future__ import annotations
-import importlib.util, json, stat
+import importlib.util, json, stat, subprocess
 from pathlib import Path
 
 import pytest
@@ -211,6 +211,83 @@ def test_a_failed_batch_keeps_its_good_vectors(monkeypatch, tmp_path):
     assert not mod.usable([0.0, 0.0]) and not mod.usable([]) and not mod.usable(None)
     assert not mod.usable([float("nan"), 1.0]) and not mod.usable(["x"])
     assert mod.usable([0.0, 1.0])
+
+
+def timed_out(timeout=1):
+    return subprocess.TimeoutExpired(cmd="llama-embedding", timeout=timeout)
+
+
+def test_a_timed_out_batch_costs_one_run_and_is_raised(monkeypatch, tmp_path):
+    # a batch that timed out is a hung backend: retrying its texts one by one
+    # would only pay the timeout again, N + 1 times
+    mod = embedder(monkeypatch, tmp_path)
+    runs = []
+
+    def hung(model, texts):
+        runs.append(list(texts))
+        raise timed_out()
+
+    monkeypatch.setattr(mod, "_run_llama_embedding", hung)
+    with pytest.raises(subprocess.TimeoutExpired):
+        mod.local_embed_batch(QWEN, ["query", "a", "b", "c", "d"])
+    assert runs == [["query", "a", "b", "c", "d"]]
+
+
+def test_a_batch_that_only_errors_is_still_retried_text_by_text(monkeypatch, tmp_path):
+    mod = embedder(monkeypatch, tmp_path)
+    runs = []
+
+    def rejects_the_batch(model, texts):
+        runs.append(list(texts))
+        if len(texts) > 1:
+            raise RuntimeError("llama-embedding returned 2 vectors for 3 texts")
+        return [[0.6, 0.8] for _ in texts]
+
+    monkeypatch.setattr(mod, "_run_llama_embedding", rejects_the_batch)
+    assert mod.local_embed_batch(QWEN, ["query", "a", "b"]) == [[0.6, 0.8], [0.6, 0.8], [0.6, 0.8]]
+    assert runs == [["query", "a", "b"], ["query"], ["a"], ["b"]]
+
+
+def test_a_single_text_timing_out_mid_retry_is_raised(monkeypatch, tmp_path):
+    mod = embedder(monkeypatch, tmp_path)
+    runs = []
+
+    def hangs_on_b(model, texts):
+        runs.append(list(texts))
+        if texts[0] == "b":
+            raise timed_out()
+        raise RuntimeError("llama-embedding returned 1 zero or non-finite vector(s) of 1")
+
+    monkeypatch.setattr(mod, "_run_llama_embedding", hangs_on_b)
+    with pytest.raises(subprocess.TimeoutExpired):
+        mod.local_embed_batch(QWEN, ["a", "b", "c"])
+    assert runs == [["a", "b", "c"], ["a"], ["b"]]    # "c" is never re-embedded
+
+
+def test_a_timed_out_batch_stops_the_model_but_keeps_the_vectors_so_far(monkeypatch, tmp_path):
+    mod = embedder(monkeypatch, tmp_path)
+    pages = mod.META_DIR / "chunks" / "wiki"
+    pages.mkdir(parents=True)
+    for name in ("a", "hung", "z"):
+        (pages / f"{name}.json").write_text(json.dumps({"contextualized_text": f"text {name}"}),
+                                            encoding="utf-8")
+    monkeypatch.setattr(mod, "pick_backend", lambda allow_remote: ("local", [QWEN], None))
+    saved = {}
+    monkeypatch.setattr(mod, "load_cache", lambda: ({}, 0))
+    monkeypatch.setattr(mod, "save_cache", lambda c: saved.update(c))
+    runs = []
+
+    def embeds(model, texts):
+        runs.append(list(texts))
+        if any("hung" in t for t in texts):
+            raise timed_out()
+        return [[0.6, 0.8] for _ in texts]
+
+    monkeypatch.setattr(mod, "local_embed_batch", embeds)
+    assert mod.embed_all(False, batch=1) == mod.EXIT_OK
+    # "a" embeds, "hung" times out, "z" after it is never attempted
+    assert runs == [["text a"], ["text hung"]]
+    assert len(saved) == 1                            # and what was embedded is saved
 
 
 def test_a_zero_vector_is_never_scored_or_cached(monkeypatch, tmp_path):
