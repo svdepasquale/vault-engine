@@ -117,7 +117,14 @@ def check_text(text, rel):
         if yaml_text is None:
             continue
         seen = as_line_reader_sees(raw)
-        if seen != yaml_text and seen != yaml_text.strip('"\''):
+        # PyYAML reads an unquoted ISO timestamp as a datetime, which str() writes with a
+        # space; the page carries the `T` form that wiki-lint's date reader accepts, so
+        # accept its ISO form and the `Z` spelling of UTC as well.
+        alts = {yaml_text, yaml_text.strip('"\'')}
+        if isinstance(data[key], datetime.datetime):
+            iso = data[key].isoformat()
+            alts |= {iso, iso.replace("+00:00", "Z")}
+        if seen not in alts:
             findings.append({"kind": "value_mismatch", "path": rel, "key": key,
                              "detail": f"YAML reads {yaml_text!r}, the line readers {seen!r}; "
                                        f"quote the value on one line"})

@@ -42,6 +42,7 @@ def test_unquoted_hash_cuts_the_value(fmv):
 @pytest.mark.parametrize("fm", [
     'description: "quoted" # trailing comment\n',
     "updated: 2026-01-31 # bumped by hand\n",
+    "updated: 2026-11-28T10:00:00 # tail\n",
     "description: a value that goes on\n  to a second line\n",
 ])
 def test_other_disagreements_are_reported(fmv, fm):
@@ -50,6 +51,17 @@ def test_other_disagreements_are_reported(fmv, fm):
 
 def test_quoted_hash_is_fine(fmv):
     assert kinds(fmv, 'description: "Notes from mock #3"\n') == []
+
+
+@pytest.mark.parametrize("fm", [
+    "updated: 2026-11-28T10:00:00\n",
+    "updated: 2026-11-28T10:00:00+01:00\n",
+    "updated: 2026-11-28T10:00:00Z\n",
+])
+def test_iso_timestamp_is_read_as_one_value(fmv, fm):
+    # YAML parses it to a datetime, which str() writes with a space; the ISO `T`
+    # form the page carries is accepted too.
+    assert kinds(fmv, fm) == []
 
 
 @pytest.mark.parametrize("fm, kind", [
