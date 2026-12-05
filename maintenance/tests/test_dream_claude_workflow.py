@@ -1,0 +1,71 @@
+"""dream-claude.workflow.js under a stub Workflow runtime (node): a gate stage
+that throws must leave its candidate in errored, not drop it silently."""
+from __future__ import annotations
+import json, shutil, subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "dream-claude.workflow.js"
+NODE = shutil.which("node")
+
+# agent() answers each label with the smallest object its schema requires, throws
+# for the dead label, and refutes at premises:c1 when refute is set; pipeline()
+# runs the gates in order and turns a throwing item into null.
+HARNESS = r"""
+const [script, argsJson, dead, refute] = process.argv.slice(1)
+const src = require('fs').readFileSync(script, 'utf8').replace(/^export const meta/m, 'const meta')
+const idea = { title: 't', kind: 'fix', pages: [], idea: 'i', first_step: 'f', value: 'v',
+               premises: [], checked: {} }
+const agent = async (p, o) => {
+  if (o.label === dead) throw new Error('budget exhausted')
+  if (o.label.startsWith('bridge') || ['open-threads', 'recurring-failures', 'simplification', 'reuse'].includes(o.label))
+    return { ideas: [idea] }
+  if (o.label === 'triage') return { kept: [{ id: 'c1', index: 0 }, { id: 'c2', index: 1 }], dropped: [] }
+  if (o.label === 'synthesis') return { ranked: [{ id: 'c1', title: 't', pitch: 'p', first_step: 'f', evidence: 'e', benefit: 'b', cost: 'c' }] }
+  if (refute === '1' && o.label === 'premises:c1')
+    return { pass: false, reason: 'stale', evidence: [{ path: 'wiki/a.md', quote: 'q' }] }
+  return { pass: true, reason: 'ok', evidence: [] }
+}
+const pipeline = (items, ...stages) => Promise.all(items.map(async (it, i) => {
+  let prev = it
+  for (const st of stages) { try { prev = await st(prev, it, i) } catch (e) { return null } }
+  return prev
+}))
+const parallel = (th) => Promise.all(th.map(t => t().catch(() => null)))
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+new AsyncFunction('agent', 'pipeline', 'parallel', 'phase', 'log', 'args', src)(
+  agent, pipeline, parallel, () => {}, () => {}, JSON.parse(argsJson))
+  .then(r => console.log(JSON.stringify({ candidates: r.candidates.length,
+    survivors: r.survivors.map(s => s.c.id), refuted: r.refuted, errored: r.errored,
+    shortlist: r.shortlist })))
+"""
+
+ARGS = {"vault": "/v", "engine": "/e",
+        "pairs": [{"page_a": "wiki/a.md", "page_b": "wiki/b.md"}]}
+
+
+def run(dead, refute="0"):
+    r = subprocess.run([NODE, "-e", HARNESS, str(SCRIPT), json.dumps(ARGS), dead, refute],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_throwing_gate_reports_the_candidate_as_errored():
+    out = run("value:c2")
+    assert out["candidates"] == 2
+    assert out["survivors"] == ["c1"]
+    assert out["refuted"] == []
+    assert [(e["id"], e["gate"]) for e in out["errored"]] == [("c2", "threw")]
+    assert out["shortlist"]["ranked"][0]["id"] == "c1"
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_throwing_gate_reports_the_candidate_even_when_another_is_refuted():
+    out = run("value:c2", refute="1")
+    assert out["survivors"] == []
+    assert [(x["id"], x["gate"]) for x in out["refuted"]] == [("c1", "premises")]
+    assert [(e["id"], e["gate"]) for e in out["errored"]] == [("c2", "threw")]
+    assert out["shortlist"] is None

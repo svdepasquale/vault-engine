@@ -192,7 +192,9 @@ const verified = await pipeline(candidates, ...gates.map(g => async (prev, c) =>
   state.gates.push(Object.assign({ gate: g.key }, v))
   return state
 }))
-const done = verified.filter(Boolean)
+// pipeline() turns a stage that throws into null: keep the item as errored with
+// gate 'threw' so it shows up in errored and in the unfinished count.
+const done = verified.map((s, i) => s || { c: candidates[i], gates: [], error: 'threw' })
 const errored = done.filter(s => s.error).map(s => ({ id: s.c.id, title: s.c.idea.title, gate: s.error }))
 const survivors = done.filter(s => !s.error && s.gates.length === gates.length && s.gates.every(g => g.pass))
 const refuted = done.filter(s => !s.error && s.gates.some(g => !g.pass)).map(s => {
