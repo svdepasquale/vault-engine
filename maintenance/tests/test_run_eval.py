@@ -97,6 +97,54 @@ print(json.dumps({"strategy": "bm25+rerank:cosine:model-a",
 '''
 
 
+MARKER_STUB = '''import json, sys
+open(__MARKER__, "w").write("retrieve ran")
+print(json.dumps({"strategy": "bm25+rerank:cosine:model-a",
+                  "candidates": [{"page": "wiki/x.md", "text": "t", "score": 0.5}]}))
+'''
+
+
+def _stub_engine(tmp_path, stub):
+    """An engine copy whose scripts/retrieve.py is `stub`, plus a one-item gold set."""
+    engine = tmp_path / "engine"
+    (engine / "eval").mkdir(parents=True)
+    (engine / "scripts").mkdir()
+    shutil.copy(RUN_EVAL, engine / "eval" / "run-eval.py")
+    (engine / "scripts" / "retrieve.py").write_text(stub, encoding="utf-8")
+    vault = tmp_path / "vault"
+    (vault / "eval").mkdir(parents=True)
+    (vault / "eval" / "goldset.json").write_text(
+        json.dumps([{"q": "where is x", "gold": ["wiki/x.md"]}]), encoding="utf-8")
+    return engine, vault
+
+
+def test_a_mistyped_compare_path_fails_before_the_run(tmp_path):
+    engine, vault = _stub_engine(tmp_path, MARKER_STUB.replace("__MARKER__", repr(str(tmp_path / "ran"))))
+    out = subprocess.run([sys.executable, str(engine / "eval" / "run-eval.py"),
+                          "--save", str(tmp_path / "out.json"),
+                          "--compare", str(tmp_path / "missing.json")],
+                         env={**os.environ, "WIKI_VAULT": str(vault)},
+                         capture_output=True, text=True)
+    assert out.returncode != 0
+    assert not (tmp_path / "ran").exists()          # no query was run
+    assert not (tmp_path / "out.json").exists()     # --save was never reached
+
+
+def test_compare_against_the_file_this_run_saves(tmp_path):
+    engine, vault = _stub_engine(tmp_path, MARKER_STUB.replace("__MARKER__", repr(str(tmp_path / "ran"))))
+    same = tmp_path / "same.json"
+    env = {**os.environ, "WIKI_VAULT": str(vault)}
+    subprocess.run([sys.executable, str(engine / "eval" / "run-eval.py"), "--save", str(same)],
+                   env=env, capture_output=True, text=True, check=True)
+    (tmp_path / "ran").unlink()          # the second run touches it again
+    out = subprocess.run([sys.executable, str(engine / "eval" / "run-eval.py"),
+                          "--save", str(same), "--compare", str(same)],
+                         env=env, capture_output=True, text=True, check=True)
+    assert (tmp_path / "ran").exists()          # the run went ahead and re-saved it
+    assert "CHANGED vs same.json" in out.stdout
+    assert "0 of 1 queries" in out.stdout
+
+
 def test_a_failed_retrieve_counts_in_every_metric_and_fails_the_run(tmp_path):
     engine = tmp_path / "engine"
     (engine / "eval").mkdir(parents=True)

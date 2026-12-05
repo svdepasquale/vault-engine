@@ -153,6 +153,9 @@ UNCOVERED = "--uncovered" in _args
 if UNCOVERED:
     _args.remove("--uncovered")
 TOP = int(_args[0]) if _args else 3
+# The comparison file is read at startup: a mistyped --compare path then fails
+# before any query runs, and before --save can overwrite the file it names.
+prev = json.loads(COMPARE.read_text(encoding="utf-8")) if COMPARE else None
 
 gold_bytes = GOLD.read_bytes()
 gold = json.loads(gold_bytes)
@@ -348,7 +351,6 @@ if misses:
     print("\n  MISSES:")
     for q, g, got in misses:
         print(f"    {q}\n      want {g}\n      got  {got[:3]}")
-prev = json.loads(COMPARE.read_text(encoding="utf-8")) if COMPARE else None  # before --save may overwrite it
 if SAVE:
     SAVE.write_text(json.dumps({"gold": GOLD.name, "gold_sha": GOLD_SHA, "vault": HEAD,
                                 "index": INDEX_SHA, "engine": ENGINE_HEAD, "top": TOP,
