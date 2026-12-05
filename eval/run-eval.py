@@ -38,6 +38,9 @@ end of the run) and the engine HEAD. Record them with any baseline row in CLAUDE
 comparable line-for-line (the 2026-07-29 baseline below is the example).
 A query whose retrieve.py run fails is a miss in every metric, the header
 says failed=K under a WARN, and the run exits 1: such a row is not a baseline.
+A retrieve.py run that goes past the 180 s timeout instead aborts the whole run
+with a traceback (exit 1, no summary): a timeout means a hung embedder, and
+carrying on would wait another 180 s for each remaining query.
 
 Maintaining the gold set: `eval/goldset.json` is a list of
 {"q": <realistic question>, "gold": [<page paths that answer it>]}. Pages get
