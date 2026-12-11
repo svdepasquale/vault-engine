@@ -201,6 +201,13 @@ LOCAL_GGUF = {
 # ubatch (non-causal embedders need the whole sequence in one) while leaving
 # RAM small — the model's own n_ctx (32k for qwen3) made RSS balloon.
 LOCAL_CTX = 4096
+# A query alone needs far less, and the context is paid at every start: on the
+# M1 Max one short query took 0.59 s at 4096, 0.43 s at 1024 and 0.41 s at 512
+# (llama.cpp 1.1.1, 2026-12-11), the vector the same bit for bit. So a run gets
+# the smallest context that provably holds its texts (local_ctx), never below
+# this floor: 256 saved 15 ms more, and at 128 the binary aborted on 28 tokens.
+# WIKI_LOCAL_CTX_MIN=4096 gives every run the full context again.
+LOCAL_CTX_MIN = int(os.environ.get("WIKI_LOCAL_CTX_MIN", "512"))
 LOCAL_SEP = "<#wiki-embd-sep#>"
 LOCAL_TIMEOUT_SEC = 600
 # Texts longer than the context make llama-embedding exit 1 instead of
@@ -308,7 +315,39 @@ def local_models():
             if m in LOCAL_GGUF and gguf_path(LOCAL_GGUF[m]).is_file()]
 
 
+def local_ctx(texts):
+    """The smallest context, doubling from LOCAL_CTX_MIN up to LOCAL_CTX, that holds texts.
+
+    A token covers at least one byte, so the UTF-8 length plus a few special
+    tokens per text bounds the token count without running the tokenizer. The
+    batch is counted as a whole: what gets a smaller context is decoded in one
+    batch, as it is at LOCAL_CTX, and a full batch of chunks stays at LOCAL_CTX.
+    """
+    need = sum(len(t.encode("utf-8", "replace")) + 8 for t in texts)
+    ctx = max(LOCAL_CTX_MIN, 1)
+    while ctx < need and ctx < LOCAL_CTX:
+        ctx *= 2
+    return min(ctx, LOCAL_CTX)
+
+
 def _run_llama_embedding(model, texts):
+    """One vector per text, at the context local_ctx sizes to them.
+
+    A run that fails below LOCAL_CTX is repeated once there. The lowest context
+    the binary accepts is its own business (1.1.1 aborted at 128), so a build
+    that raises it costs a second run and a log line, not the vectors. A
+    timeout is not retried: a hung backend would only hang again.
+    """
+    ctx = local_ctx(texts)
+    if ctx < LOCAL_CTX:
+        try:
+            return _llama_embedding_at(model, texts, ctx)
+        except (RuntimeError, ValueError) as e:
+            log(f"embed at context {ctx} failed ({model}): {e} — retrying at {LOCAL_CTX}")
+    return _llama_embedding_at(model, texts, LOCAL_CTX)
+
+
+def _llama_embedding_at(model, texts, ctx):
     fd, path = tempfile.mkstemp(suffix=".txt")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
@@ -317,7 +356,7 @@ def _run_llama_embedding(model, texts):
             [LLAMA_EMBEDDING, "-m", str(gguf_path(LOCAL_GGUF[model])), "-f", path,
              "--no-escape", "--embd-separator", LOCAL_SEP,
              "--embd-output-format", "array", "-ngl", "99",
-             "-c", str(LOCAL_CTX), "-b", str(LOCAL_CTX), "-ub", str(LOCAL_CTX)],
+             "-c", str(ctx), "-b", str(ctx), "-ub", str(ctx)],
             capture_output=True, timeout=LOCAL_TIMEOUT_SEC)
     finally:
         try:

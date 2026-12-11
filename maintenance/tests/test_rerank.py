@@ -209,6 +209,63 @@ def test_a_zero_vector_or_a_logged_metal_failure_fails_the_run(monkeypatch, tmp_
         mod._run_llama_embedding(QWEN, ["one"])
 
 
+# Records the context of each run and exits like an abort below FAKE_MIN_CTX,
+# as a build with a higher floor would.
+FAKE_CTX = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+ctx = int(args[args.index("-c") + 1])
+assert ctx == int(args[args.index("-b") + 1]) == int(args[args.index("-ub") + 1])
+open(sys.argv[0] + ".ctx", "a").write(f"{ctx}\n")
+if ctx < int(os.environ.get("FAKE_MIN_CTX", "0")):
+    sys.exit(134)
+text = open(args[args.index("-f") + 1], encoding="utf-8").read()
+print(json.dumps([[0.6, 0.8] for _ in text.split(args[args.index("--embd-separator") + 1])]))
+'''
+
+
+def test_the_context_is_sized_to_the_bytes_of_the_whole_batch(monkeypatch, tmp_path):
+    monkeypatch.delenv("WIKI_LOCAL_CTX_MIN", raising=False)
+    mod = embedder(monkeypatch, tmp_path)
+    assert (mod.LOCAL_CTX_MIN, mod.LOCAL_CTX) == (512, 4096)
+    assert mod.local_ctx(["q" * 100]) == 512
+    assert mod.local_ctx(["q" * 504]) == 512 and mod.local_ctx(["q" * 505]) == 1024   # 8 spare tokens a text
+    assert mod.local_ctx(["è" * 300]) == 1024                   # bytes, not characters
+    assert mod.local_ctx(["q" * 300, "d" * 300]) == 1024        # the batch, not its longest text
+    assert mod.local_ctx(["q" * 1500]) == 2048
+    assert mod.local_ctx(["q" * 3000]) == 4096 and mod.local_ctx(["q" * 9000] * 64) == 4096
+
+
+def test_the_context_floor_comes_from_the_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("WIKI_LOCAL_CTX_MIN", "4096")            # the switch back to one context for all
+    mod = embedder(monkeypatch, tmp_path)
+    assert mod.local_ctx(["q"]) == 4096 and mod.local_ctx(["q" * 9000]) == 4096
+    monkeypatch.setattr(mod, "LOCAL_CTX_MIN", 0)                # a floor of zero still terminates
+    assert mod.local_ctx(["q" * 100]) == 128 and mod.local_ctx(["q" * 9000]) == 4096
+
+
+def test_a_run_that_fails_below_the_full_context_is_repeated_there(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("WIKI_LOCAL_CTX_MIN", raising=False)
+    mod, fake = load(monkeypatch, tmp_path, "off")
+    fake.write_text(FAKE_CTX)
+
+    def contexts():
+        return [int(c) for c in Path(str(fake) + ".ctx").read_text().split()]
+
+    assert mod._run_llama_embedding(QWEN, ["a query"]) == [[0.6, 0.8]]
+    assert contexts() == [512]
+    monkeypatch.setenv("FAKE_MIN_CTX", "1024")
+    assert mod._run_llama_embedding(QWEN, ["a query"]) == [[0.6, 0.8]]
+    assert contexts() == [512, 512, 4096]
+    assert "embed at context 512 failed" in capsys.readouterr().err
+    assert mod._run_llama_embedding(QWEN, ["x" * 5000]) == [[0.6, 0.8]]
+    assert contexts() == [512, 512, 4096, 4096]                 # already at the full context: one run
+    monkeypatch.setenv("FAKE_MIN_CTX", "8192")
+    with pytest.raises(RuntimeError, match="exit 134"):
+        mod._run_llama_embedding(QWEN, ["a query"])
+    assert contexts()[-2:] == [512, 4096]                       # one repeat, then the error
+
+
 def test_a_logged_metal_failure_fails_the_cross_encoder_too(monkeypatch, tmp_path):
     mod, _ = load(monkeypatch, tmp_path, "fuse")
     assert mod.cross_encode("q", ["doc"]) == [3.0]
