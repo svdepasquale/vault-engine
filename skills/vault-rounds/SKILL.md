@@ -28,7 +28,7 @@ The procedures page has the steps; in short:
 3. Re-check every proposal at its source before applying it.
 4. Apply the verified fixes and links: typed relations on both pages, one commit per page. A fact that replaces another is replaced on every living page that states it.
 5. Read the `hub_lag` pages from a fresh full lint: `python3 <engine>/maintenance/wiki-lint.py > <scratchpad>/lint.json`, unless maintenance ran in this session. `wiki/.lint/report.json` belongs to one clone and can be weeks old.
-6. Run `wiki-lint.py`, refresh the index, and run the acceptance gate (vault `CLAUDE.md` §Acceptance gate).
+6. Run `wiki-lint.py`, refresh the index, and run the light check for content passes (vault `CLAUDE.md` §Acceptance gate).
 
 Every write happens in this session, where the user sees it.
 
