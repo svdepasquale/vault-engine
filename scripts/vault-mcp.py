@@ -112,6 +112,11 @@ TOOLS = [
     },
 ]
 
+# Every tool only reads the vault. A client that asks its user before calling a
+# tool without this hint (Codex does) can then call these without a prompt.
+for _tool in TOOLS:
+    _tool["annotations"] = {"readOnlyHint": True}
+
 
 class ToolError(Exception):
     """A failure the calling model can read and act on (isError: true)."""

@@ -32,7 +32,7 @@ codex mcp add vault -- python3 ~/projects/vault-engine/scripts/vault-mcp.py     
 pi mcp add vault -- python3 ~/projects/vault-engine/scripts/vault-mcp.py                    # pi
 ```
 
-A vault outside the default path goes in the server's environment, right after the name (`-e WIKI_VAULT=<path>` for Claude Code, `--env WIKI_VAULT=<path>` for the other two); `<client> mcp remove vault` takes it out again. A registered server adds at most its tool list (1.3 KB of JSON) and a 260-character instruction to a session; a client that loads tool schemas on demand adds less. It serves the protocol revisions that open with `initialize` (2024-11-05, 2025-06-18, 2025-11-25); a client that first probes a newer one gets `Method not found` and falls back. A caller that may not write the vault still gets a ranked answer: vectors it had to compute are used and not kept.
+A vault outside the default path goes in the server's environment, right after the name (`-e WIKI_VAULT=<path>` for Claude Code, `--env WIKI_VAULT=<path>` for the other two); `<client> mcp remove vault` takes it out again. A registered server adds at most its tool list (1.4 KB of JSON) and a 260-character instruction to a session; a client that loads tool schemas on demand adds less. The three tools are marked read-only (`readOnlyHint`), so a client that asks before calling an unmarked tool, as Codex does, calls them without a prompt. It serves the protocol revisions that open with `initialize` (2024-11-05, 2025-06-18, 2025-11-25); a client that first probes a newer one gets `Method not found` and falls back. A caller that may not write the vault still gets a ranked answer: vectors it had to compute are used and not kept.
 
 ## Credits
 

@@ -125,6 +125,8 @@ def test_tools_list_is_three_read_only_tools_in_a_small_payload(vault, tmp_path)
     assert [t["name"] for t in tools] == ["vault_search", "vault_read", "vault_catalog"]
     for tool in tools:
         assert tool["description"] and tool["inputSchema"]["type"] == "object"
+        # What lets a client that gates tool calls on annotations skip its prompt.
+        assert tool["annotations"] == {"readOnlyHint": True}
     assert tools[0]["inputSchema"]["required"] == ["query"]
     # A client pays for this text in every session that loads the server.
     assert len(json.dumps(reply["result"])) < 1500
