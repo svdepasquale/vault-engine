@@ -818,7 +818,14 @@ def rerank(query, candidates, top_k=5, allow_remote=False,
                 short[i]["rerank_source"] += "+ce"
 
     if cache_dirty:
-        save_cache(cache)
+        try:
+            save_cache(cache)
+        except OSError as e:
+            # A caller that may not write the vault (a sandbox, a read-only
+            # mount) still gets its ranking: the vectors were used above and
+            # are embedded again until a caller that can write keeps them.
+            log(f"WARN: embed-cache not saved ({e}) — the ranking is unaffected, "
+                "the new vectors are not kept")
 
     ranked = sorted(candidates, key=lambda x: x.get("rerank_score", 0.0), reverse=True)
     return ranked[:top_k]

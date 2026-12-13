@@ -170,6 +170,22 @@ def test_a_requested_cross_encoder_that_cannot_run_says_so(monkeypatch, tmp_path
     assert "WIKI_CE=fuse but the cross-encoder cannot run (no reranker GGUF" in capsys.readouterr().err
 
 
+def test_a_cache_that_cannot_be_saved_does_not_cost_the_ranking(monkeypatch, tmp_path, capsys):
+    mod, _ = load(monkeypatch, tmp_path, "off")
+    fake_backend(monkeypatch, mod, {"a": [0.0, 1.0]})
+    chunks = {p: {"contextualized_text": p} for p in ("a", "b")}     # b has no vector yet
+    monkeypatch.setattr(mod, "load_chunk", lambda path: chunks.get(path))
+    monkeypatch.setattr(mod, "local_embed_batch", lambda model, texts: [[1.0, 0.0]] * len(texts))
+
+    def read_only(cache):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(mod, "save_cache", read_only)               # a vault the caller cannot write
+    out = mod.rerank("q", [{"path": "a"}, {"path": "b"}], top_k=None)
+    assert [c["path"] for c in out] == ["b", "a"]                   # ranked on the vector it could not keep
+    assert "embed-cache not saved" in capsys.readouterr().err
+
+
 def test_save_cache_leaves_nothing_the_vault_would_commit(monkeypatch, tmp_path):
     mod, _ = load(monkeypatch, tmp_path, "off")
 
