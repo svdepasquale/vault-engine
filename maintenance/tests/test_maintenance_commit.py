@@ -127,3 +127,22 @@ def test_no_commit_when_every_fixed_page_was_dirty(tmp_path):
     assert git(vault, "rev-parse", "HEAD").strip() == base
     assert git(vault, "diff", "--cached", "--name-only").split() == ["wiki/entities/other.md"]
     assert "HALF-WRITTEN" in (e / "dirty.md").read_text()
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_push_checks_the_commit(tmp_path, duplicate):
+    vault = new_vault(tmp_path)
+    remote = tmp_path / "origin.git"
+    git(vault, "init", "--bare", "-q", "-b", "main", str(remote))
+    git(vault, "remote", "add", "origin", str(remote))
+    base = commit_all(vault)
+    git(vault, "push", "-u", "origin", "main")
+    for name, addr in (("a", "c-000001"), ("b", "c-000001" if duplicate else "c-000002")):
+        path = vault / "wiki" / "entities" / f"{name}.md"
+        page(path, name, tags=True)
+        path.write_text(path.read_text().replace("type: entity", f"type: entity\naddress: {addr}"))
+    tip = commit_all(vault)
+    result = run_maintenance(vault)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert git(remote, "rev-parse", "HEAD").strip() == (base if duplicate else tip)
+    assert ("address check failed" in result.stdout) == duplicate

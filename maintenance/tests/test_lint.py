@@ -332,3 +332,36 @@ def test_hub_lag_treats_a_vault_inside_another_repository_as_without_git(lint_mo
     commit(tmp_path, "vault/wiki/sources/a.md", graph_page("a", "source", fm="updated: 2026-02-01\n") + "[[hub]]\n", "2026-02-21")
     # Frontmatter dates only: the hub (01-10) is quiet and a (02-01) is newer.
     assert [f["last_change"] for f in hub_findings(lint_module, monkeypatch)] == ["2026-01-10"]
+
+
+def test_commit_addresses_ignore_working_tree_and_block_duplicates(tmp_path):
+    import os, subprocess
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    def check(oid):
+        return subprocess.run([sys.executable, str(SCRIPT), "--check-commit", oid],
+                              env=dict(os.environ, WIKI_VAULT=str(tmp_path)),
+                              text=True, capture_output=True)
+
+    def commit(*files):
+        git("add", "--", *files)
+        git("-c", "user.name=test", "-c", "user.email=t@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "test")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    write(tmp_path / "README.md", "nothing")
+    assert check(commit("README.md")).returncode != 0
+    page = "---\naddress: c-000001\n---\n"
+    write(tmp_path / "wiki/a.md", page)
+    good = commit("wiki/a.md")
+    write(tmp_path / "wiki/b.md", page)
+    result = check(good)
+    assert result.returncode == 0 and result.stdout == f"ok {good}\n"
+    bad = commit("wiki/b.md")
+    write(tmp_path / "wiki/b.md", page.replace("001", "002"))
+    result = check(bad)
+    assert result.returncode != 0 and "duplicate_address" in result.stderr
+    assert check("HEAD").returncode != 0

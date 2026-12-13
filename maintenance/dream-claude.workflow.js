@@ -36,7 +36,7 @@ const PENDING = (A.pending || []).map(l => '- ' + l).join('\n') || '(none)'
 
 const COMMON = `You are working on the user's personal knowledge vault at ${VAULT} (plain markdown in git; Claude's long-term memory for one person's homelab and tooling). Today is ${DATE}.
 
-ADVISOR: do not call the advisor tool unless you are stuck after two or more serious attempts or face a security-critical decision (the user's model-routing rule: never for routine) — not as an end-of-task check. On the first run 45 of 56 agents called it routinely, about 29% of the run's cost.
+Call the advisor only if stuck after 2+ serious attempts
 
 READ-ONLY. Do not Edit or Write any file, do not run any command that changes a file or git state, and do not run the model stages of the dream scripts. Other sessions may be writing to this repo. Read files with Read; search the vault with \`WIKI_VAULT=${VAULT} python3 ${ENGINE}/scripts/retrieve.py "<English query>" --top 3 --chunks --compact\` (its index may lag today's edits, so open the live page with Read before relying on a chunk). Code repos you may read, read-only: ${REPOS}, and ${ENGINE} (the vault's own code).`
 

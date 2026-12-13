@@ -18,6 +18,7 @@ const src = require('fs').readFileSync(script, 'utf8').replace(/^export const me
 const idea = { title: 't', kind: 'fix', pages: [], idea: 'i', first_step: 'f', value: 'v',
                premises: [], checked: {} }
 const agent = async (p, o) => {
+  if (!p.split("\n").includes("Call the advisor only if stuck after 2+ serious attempts")) process.exitCode = 1
   if (o.label === dead) throw new Error('budget exhausted')
   if (o.label.startsWith('bridge') || ['open-threads', 'recurring-failures', 'simplification', 'reuse'].includes(o.label))
     return { ideas: [idea] }

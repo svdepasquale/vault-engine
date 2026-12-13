@@ -19,7 +19,10 @@ const fill = (s) => Object.fromEntries((s.required || []).map(k => {
   if (k === 'findings') return [k, [{ kind: 'LOST', page: 'p', why: 'w', fix: 'f' }]]
   return [k, t === 'array' ? [] : t === 'integer' ? 0 : `${k}`]
 }))
-const agent = async (p, o) => (o.label === dead ? null : fill(o.schema))
+const agent = async (p, o) => {
+  if (!p.split("\n").includes("Call the advisor only if stuck after 2+ serious attempts")) process.exitCode = 1
+  return o.label === dead ? null : fill(o.schema)
+}
 const pipeline = (items, ...stages) => Promise.all(items.map(async (it, i) => {
   let prev = it
   for (const st of stages) { try { prev = await st(prev, it, i) } catch (e) { return null } }
