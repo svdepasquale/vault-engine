@@ -243,6 +243,57 @@ def involves(f: dict) -> set[str]:
 def slug(p: Path) -> str:
     return p.stem
 
+def duplicate_addresses(fm_cache):
+    by_address: dict[str, list[Path]] = {}
+    for p, fm in fm_cache.items():
+        if fm.get("address"):
+            by_address.setdefault(fm["address"], []).append(p)
+    for a, ps in by_address.items():
+        if len(ps) > 1:
+            yield {
+                "type": "duplicate_address",
+                "address": a,
+                "paths": sorted(p.relative_to(VAULT).as_posix() for p in ps),
+            }
+
+
+def check_commit(oid: str):
+    """Check committed pages only. Concurrent drafts must stay out of this decision."""
+    import io
+
+    if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", oid):
+        raise SystemExit("Expected a full commit ID")
+    root = VAULT.parent
+    tree = subprocess.check_output(["git", "ls-tree", "-rz", oid + "^{commit}", "--", "wiki/"], cwd=root)
+    pages = {}
+    for entry in tree.split(b"\0"):
+        if not entry:
+            continue
+        meta, name = entry.split(b"\t", 1)
+        path = root / os.fsdecode(name)
+        if path.suffix != ".md" or ".lint" in path.parts:
+            continue
+        mode, kind, blob = meta.split()
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            raise SystemExit("Expected regular wiki pages")
+        pages[path] = blob
+    if not pages:
+        raise SystemExit("Commit has no wiki pages")
+    data = io.BytesIO(subprocess.check_output(
+        ["git", "cat-file", "--batch"], cwd=root, input=b"\n".join(pages.values()) + b"\n"))
+    cache = {}
+    for path, blob in pages.items():
+        actual, kind, size = data.readline().split()
+        text = data.read(int(size))
+        if actual != blob or kind != b"blob" or len(text) != int(size) or data.read(1) != b"\n":
+            raise SystemExit("Incomplete git object response")
+        cache[path] = parse_fm(text.decode().replace("\r\n", "\n"))
+    conflicts = list(duplicate_addresses(cache))
+    if conflicts:
+        raise SystemExit(json.dumps(conflicts))
+    print("ok " + oid)
+
+
 def main(brief: bool = False, only: set[str] | None = None):
     pages = [p for p in VAULT.rglob("*.md") if ".lint" not in p.parts]
     by_slug: dict[str, list[Path]] = {}
@@ -320,17 +371,7 @@ def main(brief: bool = False, only: set[str] | None = None):
                 "paths": [p.relative_to(VAULT).as_posix() for p in ps],
             })
 
-    by_address: dict[str, list[Path]] = {}
-    for p, fm in fm_cache.items():
-        if fm.get("address"):
-            by_address.setdefault(fm["address"], []).append(p)
-    for a, ps in by_address.items():
-        if len(ps) > 1:
-            findings.append({
-                "type": "duplicate_address",
-                "address": a,
-                "paths": sorted(p.relative_to(VAULT).as_posix() for p in ps),
-            })
+    findings.extend(duplicate_addresses(fm_cache))
 
     for p, fm in fm_cache.items():
         rel = p.relative_to(VAULT).as_posix()
@@ -463,6 +504,11 @@ def main(brief: bool = False, only: set[str] | None = None):
 
 if __name__ == "__main__":
     argv, only = sys.argv[1:], None
+    if "--check-commit" in argv:
+        if len(argv) != 2 or argv[0] != "--check-commit":
+            raise SystemExit("Usage: wiki-lint.py --check-commit FULL_COMMIT_ID")
+        check_commit(argv[1])
+        sys.exit(0)
     if "--only" in argv:
         i = argv.index("--only")
         only = {a.removeprefix("wiki/") for a in argv[i + 1:]}

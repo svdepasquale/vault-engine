@@ -209,7 +209,12 @@ echo "=== done ==="
 (
   cd "$VAULT_ROOT"
   if [ "$(git rev-list --count "@{u}..HEAD" 2>/dev/null || echo 0)" -gt 0 ]; then
-    if git push --quiet origin HEAD; then
+    if ! branch=$(git symbolic-ref --quiet HEAD) || ! tip=$(git rev-parse --verify "$branch^{commit}") \
+       || ! verdict=$("$SCRIPTS/wiki-lint.py" --check-commit "$tip") || [ "$verdict" != "ok $tip" ]; then
+      echo "git: address check failed, push skipped"
+    elif [ "$(git symbolic-ref --quiet HEAD)" != "$branch" ]; then
+      echo "git: branch changed during validation, push skipped"
+    elif git push --quiet origin "$tip:$branch"; then
       echo "git: pushed"
     else
       echo "git: push failed (non-fatal)"

@@ -66,10 +66,12 @@ const REVISE_SCHEMA = {
   required: ['applied', 'rejected', 'final_drafts'],
 }
 
+const ADVISOR = 'Call the advisor only if stuck after 2+ serious attempts'
 const pageList = (u) => u.pages.map(p => `- ${p.path} (${p.kb} KB)`).join('\n')
 
 function draftPrompt(u) {
-  return `You consolidate pages of a personal knowledge vault. Vault: ${V} (a git repo; plain markdown under wiki/, English only). Today is ${DATE}.
+  return `${ADVISOR}
+You consolidate pages of a personal knowledge vault. Vault: ${V} (a git repo; plain markdown under wiki/, English only). Today is ${DATE}.
 
 STRICT WRITE RULE: do not modify, create or delete anything under ${V} — no edits, no commits, no index refresh. Read the vault through git: \`git -C ${V} show ${BASE}:<path>\` is the exact version you consolidate (base commit ${BASE}). Write ONLY under ${OUT}/${u.id}/ (create the directory).
 
@@ -96,7 +98,8 @@ Return the structured result: drafts (vault path, draft file, old and new byte s
 }
 
 function verifyPrompt(u, d) {
-  return `You are an independent, skeptical verifier of a wiki page rewrite. READ-ONLY: do not edit, create or delete any file anywhere.
+  return `${ADVISOR}
+You are an independent, skeptical verifier of a wiki page rewrite. READ-ONLY: do not edit, create or delete any file anywhere.
 
 Vault: ${V} (plain markdown, English). Convention (vault CLAUDE.md §Consolidate): a page keeps the current state, decisions with reasons, user decisions, rejected alternatives with their numbers, open items and live gotchas; session narrative leaves because git keeps every version.
 
@@ -116,7 +119,8 @@ Be strict and specific: for each finding give the page, the verbatim OLD quote (
 }
 
 function revisePrompt(u, d, v) {
-  return `You revise draft rewrites of vault pages after an independent verification. Write ONLY the draft files and the ledger listed below (all under ${OUT}/${u.id}/); do not touch ${V}.
+  return `${ADVISOR}
+You revise draft rewrites of vault pages after an independent verification. Write ONLY the draft files and the ledger listed below (all under ${OUT}/${u.id}/); do not touch ${V}.
 
 Drafts:
 ${d.drafts.map(x => `- ${x.draft_file} (for ${x.path})`).join('\n')}
