@@ -22,6 +22,18 @@ bash maintenance/wiki-maintenance.sh                                            
 
 Embeddings run locally through Homebrew `llama-embedding` on GGUF models; without it, retrieval degrades to BM25 order and says so in its output. Any script that sends vault text over HTTP (an embedding server, the semantic scan's and the dream's local models) accepts only hosts on this machine, the LAN or a tailnet; a public address needs `WIKI_ALLOW_PUBLIC_ENDPOINTS=1`.
 
+## MCP server
+
+`scripts/vault-mcp.py` gives the read path to any agent that speaks the Model Context Protocol over stdio, whatever its vendor: `vault_search` (the hybrid retrieval above, same output), `vault_read` (a page under `wiki/`, by lines) and `vault_catalog` (the page list). Read-only, standard library only, nothing resident: each call runs the script the command line runs, so a search costs what `retrieve.py` costs. Nothing registers it; one command per client does:
+
+```sh
+claude mcp add --scope user vault -- python3 ~/projects/vault-engine/scripts/vault-mcp.py   # Claude Code
+codex mcp add vault -- python3 ~/projects/vault-engine/scripts/vault-mcp.py                 # Codex
+pi mcp add vault -- python3 ~/projects/vault-engine/scripts/vault-mcp.py                    # pi
+```
+
+A vault outside the default path goes in the server's environment, right after the name (`-e WIKI_VAULT=<path>` for Claude Code, `--env WIKI_VAULT=<path>` for the other two); `<client> mcp remove vault` takes it out again. A registered server adds at most its tool list (1.3 KB of JSON) and a 260-character instruction to a session; a client that loads tool schemas on demand adds less. It serves the protocol revisions that open with `initialize` (2024-11-05, 2025-06-18, 2025-11-25); a client that first probes a newer one gets `Method not found` and falls back. A caller that may not write the vault still gets a ranked answer: vectors it had to compute are used and not kept.
+
 ## Credits
 
 The retrieval and memory scripts started as a fork of [claude-obsidian](https://github.com/AgriciDaniel/claude-obsidian) (MIT) and have been patched and extended since; see `LICENSE`.
