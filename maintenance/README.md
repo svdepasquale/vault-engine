@@ -14,6 +14,11 @@ Run them by hand instead:
     ~/projects/vault-engine/maintenance/wiki-maintenance.sh
     ~/projects/vault-engine/maintenance/run-tiling-check.sh
 
+On macOS, wiki maintenance sends desktop alerts for write errors, an oversized
+hot cache, missing local patches and failed runs. Clean runs stay quiet. Page
+age (`stale`) and newer backlinks (`hub_lag`) remain in the full report and log
+for review. The test suite captures notifications locally on every platform.
+
 The risk this trades into is that nothing runs for months and nobody notices:
 nothing prompts a run by itself. For `wiki-maintenance`, a SessionStart staleness
 tripwire (in the caller's hooks) closes that loop — it nags inside the Claude

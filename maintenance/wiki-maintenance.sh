@@ -35,35 +35,22 @@ if [ ! -d "$VAULT" ]; then
   exit 4
 fi
 
-mkdir -p "$LINT_DIR" "$(dirname "$LOG")"
-# The run's output goes to the log and to the terminal: a hand run sees its
-# own autofix_count= and findings= lines (and any traceback) without opening
-# the log, which off macOS is the only record a silent run leaves.
-# tee ignores SIGPIPE: when the reader closes early (`... | head -1`) tee
-# would die of it and the script's next echo into the dead pipe would kill
-# the run with exit 141 mid-way; ignored, tee stays alive and the log keeps
-# every line, even the ones it could not write to the terminal.
-exec > >(trap '' PIPE; tee -a "$LOG") 2>&1
-echo "=== $(date -Iseconds) start ==="
-
-# Failure notification: any non-zero exit fires a macOS notification. It
-# covers a run started where no terminal is watching; a hand run already sees
-# the failure on its own terminal. The ERR trap covers failing commands; an
-# explicit abort must go through die(), since `exit 1` does not fire ERR. Off
-# macOS, osascript is missing and the notifications are skipped.
+# Bash 3.2 reports the pipeline's closing line in ERR traps. Name the failing
+# step and preserve its exit status even if osascript is unavailable.
 on_error() {
   local exit_code=$?
-  local line=${1:-?}
-  echo "ERROR: line $line exit=$exit_code"
-  osascript -e "display notification \"Failed at line $line (exit $exit_code) — see $LOG\" with title \"Wiki Maintenance FAILED\" sound name \"Basso\"" 2>/dev/null || true
+  echo "ERROR: $STEP exit=$exit_code"
+  osascript -e "display notification \"Failed during $STEP (exit $exit_code) — see $LOG\" with title \"Wiki Maintenance FAILED\" sound name \"Basso\"" 2>/dev/null || true
   exit "$exit_code"
 }
-trap 'on_error $LINENO' ERR
-die() {
-  echo "ERROR: $1"
-  osascript -e "display notification \"$1 — see $LOG\" with title \"Wiki Maintenance FAILED\" sound name \"Basso\"" 2>/dev/null || true
-  exit 1
-}
+
+mkdir -p "$LINT_DIR" "$(dirname "$LOG")"
+# Stream to the terminal and log through a regular pipeline. Process
+# substitution reopens /dev/fd/N, which some macOS sandboxes deny.
+(
+STEP="preflight"
+trap on_error ERR
+echo "=== $(date -Iseconds) start ==="
 
 # 0. local-patch sentinel. Vault retrieval scripts are a vendored fork of
 #    the claude-obsidian plugin scripts (local patches v1.7.3/v1.7.4/v1.7.5 —
@@ -108,9 +95,11 @@ fi
 #    wiki/ belongs to a session still writing it, and a commit takes the whole
 #    file: its fix stays on disk, uncommitted, for that session's own commit.
 #    The snapshot is taken before the autofix writes anything.
+STEP="frontmatter autofix"
 AUTOFIX_REPORT=$(mktemp)
 DIRTY_RAW=$(mktemp)
-trap 'rm -f "$AUTOFIX_REPORT" "$DIRTY_RAW"' EXIT
+FIXED_RAW=$(mktemp)
+trap 'rm -f "$AUTOFIX_REPORT" "$DIRTY_RAW" "$FIXED_RAW"' EXIT
 DIRTY=()
 DIRTY_KNOWN=1
 if git -C "$VAULT_ROOT" status --porcelain=v1 -z --untracked-files=all -- wiki > "$DIRTY_RAW" 2>/dev/null; then
@@ -142,6 +131,7 @@ if [ "$AUTOFIX_COUNT" -gt 0 ]; then
   FIXED_PATHS=()
   FIXED_NOTES=()
   LEFT=0
+  jq -r '.fixed[] | .path, ((.path | sub("\\.md$"; "")) + " (" + (.fields | join(",")) + ")")' "$AUTOFIX_REPORT" > "$FIXED_RAW"
   while IFS= read -r p && IFS= read -r note; do
     if [ "$DIRTY_KNOWN" = 0 ] || is_dirty "wiki/$p"; then
       LEFT=$((LEFT + 1))
@@ -149,7 +139,7 @@ if [ "$AUTOFIX_COUNT" -gt 0 ]; then
       FIXED_PATHS+=("wiki/$p")
       FIXED_NOTES+=("$note")
     fi
-  done < <(jq -r '.fixed[] | .path, ((.path | sub("\\.md$"; "")) + " (" + (.fields | join(",")) + ")")' "$AUTOFIX_REPORT")
+  done < "$FIXED_RAW"
   if [ "$DIRTY_KNOWN" = 0 ]; then
     echo "git: vault status unreadable, autofix of $LEFT page(s) left uncommitted"
   elif [ "$LEFT" -gt 0 ]; then
@@ -167,12 +157,12 @@ if [ "$AUTOFIX_COUNT" -gt 0 ]; then
     fi
   fi
 fi
-rm -f "$AUTOFIX_REPORT" "$DIRTY_RAW"
 
 # 2. deterministic lint (post-autofix), every finding type. `--brief` in the
 #    hooks already shows the write errors (frontmatter, links, relations) to
 #    each session; the age and size findings (stale pages, oversize hot.md)
 #    appear only in this report.
+STEP="wiki lint"
 REPORT="$LINT_DIR/report.json"
 "$SCRIPTS/wiki-lint.py" > "$REPORT"
 COUNT=$(jq '.findings | length' "$REPORT")
@@ -186,15 +176,24 @@ echo "findings=$COUNT vault_sha=$SHA${BY_TYPE:+ ($BY_TYPE)}"
 # The marker is tracked (.vault-meta/, not the ignored .lint/), so a run on
 # one clone of the vault dates the round on every clone once it is committed.
 # Until 2026-11-11 it was .lint/.last-run, which the tripwire still reads.
+STEP="recording completion"
 mkdir -p "$VAULT_ROOT/.vault-meta"
 date -Iseconds > "$VAULT_ROOT/.vault-meta/last-maintenance"
 
-# 3. notify
+# 3. Page age and newer backlinks are prompts for review. Keep them in the
+# full report and log, out of the desktop alert and its count.
+STEP="notification summary"
 if [ "$COUNT" -eq 0 ]; then
   echo "clean"
-  osascript -e "display notification \"clean (autofix $AUTOFIX_COUNT)\" with title \"Wiki Maintenance\"" 2>/dev/null || true
 else
-  osascript -e "display notification \"$COUNT finding(s): $BY_TYPE — review wiki/.lint/report.json in a session\" with title \"Wiki Maintenance\"" 2>/dev/null || true
+  ALERT=$(jq -r '
+    [.findings[].type | select(. != "stale" and . != "hub_lag")]
+    | select(length > 0)
+    | "\(length) finding(s): " + (group_by(.) | map("\(.[0]) \(length)") | join(", "))
+  ' "$REPORT")
+  if [ -n "$ALERT" ]; then
+    osascript -e "display notification \"$ALERT — review wiki/.lint/report.json in a session\" with title \"Wiki Maintenance\"" 2>/dev/null || true
+  fi
 fi
 
 echo "=== done ==="
@@ -217,5 +216,8 @@ echo "=== done ==="
     fi
   fi
 ) || echo "git: step failed (non-fatal)"
+# Keep writing the log if the terminal reader exits early (e.g. head -1).
+# Only tee's status is ignored. pipefail propagates the maintenance exit code.
+) 2>&1 | (trap '' PIPE; tee -a "$LOG" || true)
 
 # Test harness available at: $SCRIPTS/run-tests.sh (pytest via uv)

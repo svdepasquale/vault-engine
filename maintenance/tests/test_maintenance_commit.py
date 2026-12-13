@@ -4,6 +4,7 @@ staged, renamed or untracked) keeps its fix on disk for that session's commit,
 and nothing that session staged goes out under the autofix message."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -30,11 +31,11 @@ def _git_env() -> dict[str, str]:
     return {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 
-def page(path: Path, name: str, tags: bool = False) -> None:
+def page(path: Path, name: str, tags: bool = False, *, fields: str = "", body: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     extra = "tags: [x]\n" if tags else ""
-    path.write_text(f"---\nname: {name}\ntype: entity\ndescription: page {name}\n{extra}---\n"
-                    f"Body of {name}.\n", encoding="utf-8")
+    path.write_text(f"---\nname: {name}\ntype: entity\ndescription: page {name}\n{extra}{fields}---\n"
+                    f"Body of {name}.\n{body}", encoding="utf-8")
 
 
 def new_vault(tmp_path: Path) -> Path:
@@ -49,7 +50,7 @@ def new_vault(tmp_path: Path) -> Path:
 
 
 def commit_all(vault: Path) -> str:
-    git(vault, "add", "-A")
+    git(vault, "add", "--", ".gitignore", "wiki")
     git(vault, "commit", "-qm", "init")
     return git(vault, "rev-parse", "HEAD").strip()
 
@@ -73,7 +74,63 @@ def run_maintenance(vault: Path) -> subprocess.CompletedProcess:
                           text=True, check=False, timeout=120)
 
 
-def test_only_pages_clean_before_the_run_are_committed(tmp_path):
+def test_clean_run_is_quiet(tmp_path, notifications):
+    vault = new_vault(tmp_path)
+    (vault / "wiki" / "index.md").write_text("# Index\n")
+    commit_all(vault)
+    out = run_maintenance(vault)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "findings=0" in out.stdout
+    assert (vault / ".vault-meta" / "last-maintenance").is_file()
+    assert not notifications.exists()
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_only_confirmed_findings_reach_the_desktop(tmp_path, monkeypatch, notifications, duplicate):
+    vault = new_vault(tmp_path)
+    entities = vault / "wiki" / "entities"
+    page(entities / "hub.md", "hub", tags=True,
+         fields="address: c-000001\nupdated: 2000-01-01\n", body="[[newer]]\n")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2000-01-01T12:00:00Z")
+    commit_all(vault)
+    address = "c-000001" if duplicate else "c-000002"
+    page(entities / "newer.md", "newer", tags=True,
+         fields=f"address: {address}\n", body="[[hub]]\n")
+
+    out = run_maintenance(vault)
+    assert out.returncode == 0, out.stdout + out.stderr
+    report = json.loads((vault / "wiki" / ".lint" / "report.json").read_text())
+    assert {"stale", "hub_lag"} <= {f["type"] for f in report["findings"]}
+    if duplicate:
+        alerts = notifications.read_text().splitlines()
+        assert len(alerts) == 1
+        assert "1 finding(s): duplicate_address 1" in alerts[0]
+        assert "stale" not in alerts[0] and "hub_lag" not in alerts[0]
+    else:
+        assert not notifications.exists()
+
+
+def test_failure_reaches_the_log_and_desktop_and_preserves_exit_code(tmp_path, notifications, monkeypatch):
+    vault = new_vault(tmp_path)
+    tools = tmp_path / "broken-tools"
+    tools.mkdir()
+    jq = tools / "jq"
+    jq.write_text("#!/bin/sh\nexit 23\n")
+    jq.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools), prepend=os.pathsep)
+
+    out = run_maintenance(vault)
+    assert out.returncode == 23
+    assert "frontmatter autofix exit=23" in out.stdout
+    logs = list(tmp_path.rglob("wiki-maintenance.log"))
+    assert len(logs) == 1 and "exit=23" in logs[0].read_text()
+    alerts = notifications.read_text().splitlines()
+    assert len(alerts) == 1 and "Wiki Maintenance FAILED" in alerts[0]
+    assert "frontmatter autofix (exit 23)" in alerts[0]
+    assert not (vault / ".vault-meta" / "last-maintenance").exists()
+
+
+def test_only_pages_clean_before_the_run_are_committed(tmp_path, notifications):
     vault = new_vault(tmp_path)
     e = vault / "wiki" / "entities"
     for n in ("clean", "dirty", "old"):
@@ -89,6 +146,7 @@ def test_only_pages_clean_before_the_run_are_committed(tmp_path):
     out = run_maintenance(vault)
     assert out.returncode == 0, out.stdout + out.stderr
     assert "autofix of 4 dirty page(s) left to the session-end commit" in out.stdout
+    assert "6 finding(s): orphan 6" in notifications.read_text()
 
     assert git(vault, "rev-list", "--count", f"{base}..HEAD").strip() == "1"
     touched = git(vault, "-c", "core.quotePath=false", "diff-tree", "--no-commit-id",
