@@ -278,6 +278,15 @@ def ce_enabled():
     return CE_MODE in ("only", "fuse") and ce_missing() is None
 
 
+def _llama_env():
+    """Keep local inference on CPU when the macOS sandbox denies Metal."""
+    if (sys.platform == "darwin" and os.environ.get("CODEX_SANDBOX") == "seatbelt"
+            and "LLAMA_ARG_DEVICE" not in os.environ):
+        # The binary can crash during Metal initialization, before decoding.
+        return dict(os.environ, LLAMA_ARG_DEVICE="none")
+    return None  # Inherit the caller's environment, including any device choice.
+
+
 def cross_encode(query, docs):
     """One relevance score per doc (raw logit) from one llama-embedding run."""
     def clean(t):
@@ -292,7 +301,7 @@ def cross_encode(query, docs):
              "--cls-separator", CE_SEP, "--embd-separator", LOCAL_SEP,
              "--embd-output-format", "array", "-ngl", "99",
              "-c", str(LOCAL_CTX), "-b", str(LOCAL_CTX), "-ub", str(LOCAL_CTX)],
-            capture_output=True, timeout=LOCAL_TIMEOUT_SEC)
+            env=_llama_env(), capture_output=True, timeout=LOCAL_TIMEOUT_SEC)
     finally:
         try:
             os.unlink(path)
@@ -357,7 +366,7 @@ def _llama_embedding_at(model, texts, ctx):
              "--no-escape", "--embd-separator", LOCAL_SEP,
              "--embd-output-format", "array", "-ngl", "99",
              "-c", str(ctx), "-b", str(ctx), "-ub", str(ctx)],
-            capture_output=True, timeout=LOCAL_TIMEOUT_SEC)
+            env=_llama_env(), capture_output=True, timeout=LOCAL_TIMEOUT_SEC)
     finally:
         try:
             os.unlink(path)

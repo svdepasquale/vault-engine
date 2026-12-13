@@ -199,6 +199,33 @@ def embedder(monkeypatch, tmp_path):
     return mod
 
 
+@pytest.mark.parametrize("platform,sandbox,device,expected", [
+    ("darwin", "seatbelt", None, "none"),
+    ("darwin", "seatbelt", "Metal0", "Metal0"),
+    ("darwin", None, None, None),
+    ("linux", "landlock", None, None),
+])
+def test_llama_device_is_scoped_to_the_child(monkeypatch, tmp_path, platform, sandbox, device, expected):
+    mod = embedder(monkeypatch, tmp_path)
+    monkeypatch.setattr(mod.sys, "platform", platform)
+    for key, value in (("CODEX_SANDBOX", sandbox), ("LLAMA_ARG_DEVICE", device)):
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    seen = []
+
+    def run(argv, *, env=None, **kwargs):
+        seen.append((mod.os.environ if env is None else env).get("LLAMA_ARG_DEVICE"))
+        return subprocess.CompletedProcess(argv, 0, stdout=b"[[1.0]]", stderr=b"")
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    mod._run_llama_embedding(QWEN, ["query"])
+    mod.cross_encode("query", ["doc"])
+    assert seen == [expected, expected]
+    assert mod.os.environ.get("LLAMA_ARG_DEVICE") == device
+
+
 def test_a_zero_vector_or_a_logged_metal_failure_fails_the_run(monkeypatch, tmp_path):
     mod = embedder(monkeypatch, tmp_path)
     assert mod._run_llama_embedding(QWEN, ["one", "two"]) == [[0.6, 0.8], [0.6, 0.8]]
