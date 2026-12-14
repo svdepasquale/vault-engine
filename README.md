@@ -34,6 +34,18 @@ pi mcp add vault -- python3 ~/projects/vault-engine/scripts/vault-mcp.py        
 
 A vault outside the default path goes in the server's environment, right after the name (`-e WIKI_VAULT=<path>` for Claude Code, `--env WIKI_VAULT=<path>` for the other two); `<client> mcp remove vault` takes it out again. A registered server adds at most its tool list (1.4 KB of JSON) and a 260-character instruction to a session; a client that loads tool schemas on demand adds less. The three tools are marked read-only (`readOnlyHint`), so a client that asks before calling an unmarked tool, as Codex does, calls them without a prompt. It serves the protocol revisions that open with `initialize` (2024-11-05, 2025-06-18, 2025-11-25); a client that first probes a newer one gets `Method not found` and falls back. A caller that may not write the vault still gets a ranked answer: vectors it had to compute are used and not kept.
 
+## Hooks
+
+One hook command ships here: `scripts/recall.py --hook`, for Claude Code's `UserPromptSubmit` event. On each prompt it runs the retrieval above and adds a short pointer (page, section, one matching line) when a chunk clears a similarity threshold, and nothing otherwise; an error means no pointer, never a blocked prompt. Register it in the agent's settings with an absolute path, because a session's working directory can be any project:
+
+```json
+{ "hooks": { "UserPromptSubmit": [ { "hooks": [
+  { "type": "command", "command": "python3 $HOME/projects/vault-engine/scripts/recall.py --hook", "timeout": 10 }
+] } ] } }
+```
+
+Everything else a session does with the vault through hooks (the hot cache injected at session start, the check of the pages a session changed when it stops, the commit and index refresh when it ends) is the caller's own scripts. They belong to that user's agent configuration and are not in this repo; `CLAUDE.md` §Contract names the engine commands they call.
+
 ## Credits
 
 The retrieval and memory scripts started as a fork of [claude-obsidian](https://github.com/AgriciDaniel/claude-obsidian) (MIT) and have been patched and extended since; see `LICENSE`.
