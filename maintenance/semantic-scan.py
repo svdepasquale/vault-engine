@@ -9,8 +9,8 @@ stages, run by hand now and then:
    copies of the same fact live. Archive-like pages (folds, log, hot, indexes,
    dated meta syntheses, lint/tiling reports) are excluded.
 2. Judgment: with --dump no model runs and Claude judges the written-out pairs;
-   otherwise a local generative model (Ollama, qwen4:35b-a3b-nvfp4 by default,
-   or WIKI_SCAN_URL; reasoning_effort "none") labels each pair — contradiction / stale /
+   otherwise a local generative model (llama-server on this machine with
+   Qwen4-35B-A3B by default, or WIKI_SCAN_URL; reasoning_effort "none") labels each pair — contradiction / stale /
    duplicate / none — and must quote the lines that prove it. Each passage
    comes with its neighbouring chunks. Missing links are computed without the
    model (similar passages, no link either way).
@@ -59,10 +59,11 @@ QKEY = f"{_rerank.LOCAL_TAG}text-embedding-qwen3-embedding-0.6b:{_rerank.EMBED_S
 SKIP = re.compile(r"^wiki/(folds/|log\.md|hot\.md|index\.md|.*_index\.md|"
                   r"meta/(lint-report|tiling-report|20\d\d-))")
 LINK = re.compile(r"\[\[([^\]|#]+)")
-# Ollama on this machine by default (start it first: it does not run as a
-# service here); WIKI_SCAN_URL points the judge at another OpenAI-compatible
-# server instead (e.g. http://<llm-box>:8080; pass --model as it lists it).
-API = (os.environ.get("WIKI_SCAN_URL") or "http://127.0.0.1:11434").rstrip("/") + "/v1/chat/completions"
+# llama-server on this machine by default (start it first: it does not run as
+# a service here; Ollama on :11434 until 2026-12-14); WIKI_SCAN_URL points the
+# judge at another OpenAI-compatible server instead (e.g. http://<llm-box>:8080;
+# pass --model as it lists it).
+API = (os.environ.get("WIKI_SCAN_URL") or "http://127.0.0.1:8080").rstrip("/") + "/v1/chat/completions"
 
 PROMPT = """You check a technical wiki (a knowledge base curated by Claude) for consistency between two passages from DIFFERENT pages.
 
@@ -186,6 +187,9 @@ def ask(prompt, model, max_tokens, reasoning):
     # the same for qwen4 on Ollama's /v1, 2026-12-05).
     # Both ignore chat_template_kwargs.enable_thinking. With reasoning on, one
     # pair took 494 s on LM Studio and ran out of budget.
+    # llama-server takes "none" too (no reasoning tokens with Qwen4's own
+    # template, 2026-12-14) and answers HTTP 400 to a level the model's template
+    # lacks: Qwen4 has low, high and xhigh, no medium.
     payload = {"model": model, "temperature": 0.1, "max_tokens": max_tokens,
                "stream": False, "messages": [{"role": "user", "content": prompt}]}
     if reasoning:
@@ -247,10 +251,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pairs", type=int, default=30)
     ap.add_argument("--min-cos", type=float, default=0.70)
-    ap.add_argument("--model", default="qwen4:35b-a3b-nvfp4")
+    ap.add_argument("--model", default="Qwen4-35B-A3B")
     ap.add_argument("--max-tokens", type=int, default=1200)
     ap.add_argument("--reasoning", default="none",
-                    help='reasoning_effort sent to the server ("none", "low", ...; "" to omit)')
+                    help='reasoning_effort sent to the server ("none", "low", ...; "" to omit); a level '
+                         "the model's template lacks comes back as HTTP 400 on every pair")
     ap.add_argument("--dry", action="store_true", help="list candidate pairs and exit")
     ap.add_argument("--dump", metavar="PATH",
                     help="no model: write the top --pairs passage pairs and every page pair above "

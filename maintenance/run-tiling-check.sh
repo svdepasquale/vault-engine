@@ -36,12 +36,13 @@ if [ ! -x "$SCRIPT" ]; then
   exit 0
 fi
 
-# ensure the embedding backend is reachable (Ollama: `ollama serve`; it is not a service here)
-EMBED_URL="${WIKI_EMBED_URL:-http://127.0.0.1:11434}"
+# ensure the embedding backend is reachable (llama-server; it is not a service here:
+# start it first. Ollama on :11434 until 2026-12-14)
+EMBED_URL="${WIKI_EMBED_URL:-http://127.0.0.1:8080}"
 case "$EMBED_URL" in http*) ;; *) EMBED_URL="http://$EMBED_URL" ;; esac
-EMBED_MODEL="${WIKI_TILING_MODEL:-nomic-embed-text:v1.5}"
+EMBED_MODEL="${WIKI_TILING_MODEL:-nomic-embed-text-v1.5}"
 if ! curl -fsS --max-time 2 "$EMBED_URL/v1/models" >/dev/null 2>&1; then
-  echo "embedding backend not reachable at $EMBED_URL, skipping (run: ollama serve)"
+  echo "embedding backend not reachable at $EMBED_URL, skipping (start llama-server first)"
   exit 10
 fi
 
@@ -49,7 +50,7 @@ fi
 if ! curl -fsS "$EMBED_URL/v1/models" | jq -e --arg m "$EMBED_MODEL" \
      '.data[] | select(.id == $m)' >/dev/null; then
   echo "model $EMBED_MODEL not present in the backend, skipping"
-  echo "  (fix: ollama pull $EMBED_MODEL)"
+  echo "  (fix: put its GGUF in the server's models folder or preset)"
   exit 11
 fi
 
