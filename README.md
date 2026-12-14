@@ -36,11 +36,11 @@ A vault outside the default path goes in the server's environment, right after t
 
 ## Hooks
 
-One hook command ships here: `scripts/recall.py --hook`, for Claude Code's `UserPromptSubmit` event. On each prompt it runs the retrieval above and adds a short pointer (page, section, one matching line) when a chunk clears a similarity threshold, and nothing otherwise; an error means no pointer, never a blocked prompt. Register it in the agent's settings with an absolute path, because a session's working directory can be any project:
+One hook command ships here: `scripts/recall.py --hook`, for Claude Code's `UserPromptSubmit` event. On each prompt it runs the retrieval above and adds a short pointer (page, section, one matching line) when a chunk clears a similarity threshold, and nothing otherwise; an error means no pointer, never a blocked prompt. Register it in the agent's settings with an absolute path, because a session's working directory can be any project, and quoted, because a path the shell splits makes `python3` exit 2, which blocks the prompt:
 
 ```json
 { "hooks": { "UserPromptSubmit": [ { "hooks": [
-  { "type": "command", "command": "python3 $HOME/projects/vault-engine/scripts/recall.py --hook", "timeout": 10 }
+  { "type": "command", "command": "python3 \"$HOME/projects/vault-engine/scripts/recall.py\" --hook", "timeout": 10 }
 ] } ] } }
 ```
 
