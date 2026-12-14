@@ -144,8 +144,39 @@ def test_a_symlink_under_out_cannot_carry_a_copy_into_the_vault(vault, tmp_path)
     live = v / "wiki" / "entities" / "a.md"
     before = live.read_bytes()                                   # the uncommitted version
     r = run(v, "--out", str(out), "--base", first, "u1=wiki/entities/a.md")
-    assert r.returncode == 2 and "leads outside --out" in r.stderr and r.stdout == ""
+    assert r.returncode == 2 and "passes through a symlink" in r.stderr and r.stdout == ""
     assert live.read_bytes() == before
+
+
+def test_a_symlinked_old_directory_is_refused_before_its_target_is_touched(vault, tmp_path):
+    # <out>/old is made the owner's alone: through a link that would be another directory.
+    v, first, _ = vault
+    out, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    out.mkdir()
+    elsewhere.mkdir(mode=0o755)
+    elsewhere.chmod(0o755)
+    (out / "old").symlink_to(elsewhere, target_is_directory=True)
+    r = run(v, "--out", str(out), "--base", first, "u1=wiki/entities/a.md")
+    assert r.returncode == 2 and "passes through a symlink" in r.stderr
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o755 and not list(elsewhere.iterdir())
+
+
+def test_an_out_that_contains_the_vault_is_refused(vault, tmp_path):
+    # With the vault below --out, a link under <out>/old into it would still resolve under --out.
+    v, _, _ = vault
+    r = run(v, "--out", str(tmp_path), "wiki/entities/a.md")
+    assert r.returncode == 2 and "contains the vault" in r.stderr and not (tmp_path / "old").exists()
+
+
+def test_the_vault_is_recognised_under_another_spelling(vault):
+    # On a volume that ignores case the same directory has many spellings, and
+    # resolve() keeps the one it was given: only an identity check sees through it.
+    v, _, _ = vault
+    shouted = v.parent / v.name.upper()
+    if not shouted.exists():
+        pytest.skip("this volume distinguishes case")
+    r = run(v, "--out", str(shouted / "scratch"), "wiki/entities/a.md")
+    assert r.returncode == 2 and "inside the vault" in r.stderr and not (v / "scratch").exists()
 
 
 def test_a_wrong_vault_path_fails_and_creates_nothing(tmp_path):

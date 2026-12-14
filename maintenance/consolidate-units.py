@@ -20,9 +20,11 @@ It prints the whole `args` object for the Workflow call:
 
 `lines` is the number of the last non-empty line, which the workflow compares with
 the last line each agent says it read. No model, no network; it reads the vault
-through git and writes only under --out, which may be neither inside the vault nor
-inside this repository (page text has no place in the code's checkout), and it
-refuses a destination that a symlink under --out would carry somewhere else.
+through git and writes only under --out. --out may not be inside the vault or this
+repository, nor contain either (page text has no place in the code's checkout, and
+nothing here writes the vault); the directories are compared by identity, since on
+a volume that ignores case two spellings name one directory. A symlink anywhere on
+the way to a copy is refused, because an existing copy is replaced.
 
 Usage:
   consolidate-units.py --out DIR [--base COMMIT] [--date YYYY-MM-DD] UNIT [UNIT ...]
@@ -89,6 +91,21 @@ def parse_unit(spec):
     return uid, paths
 
 
+def within(path: Path, root: Path) -> bool:
+    """True when path is root or lies under it, by identity and not by spelling:
+    resolve() keeps the case it was given, so on a volume that ignores case a string
+    comparison lets the same directory through. path need not exist yet."""
+    if not root.exists():
+        return False
+    for p in (path, *path.parents):
+        try:
+            if os.path.samefile(p, root):
+                return True
+        except OSError:        # p does not exist yet
+            continue
+    return False
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("units", nargs="+", metavar="UNIT", help="id=wiki/a.md[,wiki/b.md] or wiki/a.md")
@@ -104,8 +121,10 @@ def main(argv=None):
     try:
         for root, why in ((VAULT, "the vault: nothing here writes the vault"),
                           (ENGINE, "the vault-engine checkout: page text has no place in the code's repository")):
-            if out == root or root in out.parents:
+            if within(out, root):
                 raise BadArgument(f"--out {out} is inside {why}")
+            if within(root, out):
+                raise BadArgument(f"--out {out} contains {why}")
         units = [parse_unit(u) for u in args.units]
         ids = [uid.lower() for uid, _ in units]
         if len(set(ids)) != len(ids):
@@ -124,15 +143,16 @@ def main(argv=None):
                 if not blob.stdout.strip():
                     raise BadArgument(f"{p} is empty at {base[:12]}")
                 blobs[p] = blob.stdout
-        # Where each copy goes, with every symlink already under --out followed: an
-        # existing copy is replaced, so a link into the vault would replace a page.
+        # Where each copy goes. An existing copy is replaced and <out>/old is made
+        # the owner's alone, so no part of the way there may be a symlink: one into
+        # the vault would replace a page, one elsewhere would change what it points at.
         dests = {}
         for uid, paths in units:
             for p in paths:
                 dest = out / OLD_DIR / base[:12] / uid / p
-                real = dest.resolve()
-                if out not in real.parents:
-                    raise BadArgument(f"{dest} leads outside --out, to {real}: remove the symlink under {out}")
+                real = dest.resolve()       # out is already resolved: a difference is a link below it
+                if real != dest:
+                    raise BadArgument(f"{dest} passes through a symlink (it leads to {real}): remove the link under {out}")
                 dests[uid, p] = dest
     except BadArgument as e:
         print(str(e), file=sys.stderr)
