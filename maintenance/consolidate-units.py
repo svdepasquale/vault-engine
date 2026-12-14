@@ -94,14 +94,19 @@ def parse_unit(spec):
 def within(path: Path, root: Path) -> bool:
     """True when path is root or lies under it, by identity and not by spelling:
     resolve() keeps the case it was given, so on a volume that ignores case a string
-    comparison lets the same directory through. path need not exist yet."""
-    if not root.exists():
+    comparison lets the same directory through. path need not exist yet; any
+    other error while looking is raised, so that an unreadable directory stops the
+    run instead of passing as a different one."""
+    missing = (FileNotFoundError, NotADirectoryError)
+    try:
+        target = os.stat(root)
+    except missing:
         return False
     for p in (path, *path.parents):
         try:
-            if os.path.samefile(p, root):
+            if os.path.samestat(os.stat(p), target):
                 return True
-        except OSError:        # p does not exist yet
+        except missing:        # p does not exist yet
             continue
     return False
 
@@ -150,9 +155,11 @@ def main(argv=None):
         for uid, paths in units:
             for p in paths:
                 dest = out / OLD_DIR / base[:12] / uid / p
-                real = dest.resolve()       # out is already resolved: a difference is a link below it
-                if real != dest:
-                    raise BadArgument(f"{dest} passes through a symlink (it leads to {real}): remove the link under {out}")
+                for part in (dest, *dest.parents):
+                    if part == out:         # out itself is already resolved
+                        break
+                    if part.is_symlink():   # lstat: a link to itself or to nothing counts too
+                        raise BadArgument(f"{dest} passes through a symlink ({part}): remove it")
                 dests[uid, p] = dest
     except BadArgument as e:
         print(str(e), file=sys.stderr)

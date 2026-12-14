@@ -161,6 +161,17 @@ def test_a_symlinked_old_directory_is_refused_before_its_target_is_touched(vault
     assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o755 and not list(elsewhere.iterdir())
 
 
+def test_a_link_to_itself_is_refused_before_any_copy_is_written(vault, tmp_path):
+    # resolve() leaves a looping link as it is on newer Pythons: the check is an lstat.
+    v, first, _ = vault
+    out = tmp_path / "out"
+    (out / "old" / first[:12]).mkdir(parents=True)
+    (out / "old" / first[:12] / "u2").symlink_to("u2")
+    r = run(v, "--out", str(out), "--base", first, "u1=wiki/entities/a.md", "u2=wiki/entities/a.md")
+    assert r.returncode == 2 and "passes through a symlink" in r.stderr and r.stdout == ""
+    assert not (out / "old" / first[:12] / "u1").exists()
+
+
 def test_an_out_that_contains_the_vault_is_refused(vault, tmp_path):
     # With the vault below --out, a link under <out>/old into it would still resolve under --out.
     v, _, _ = vault
