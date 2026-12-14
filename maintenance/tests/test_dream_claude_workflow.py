@@ -82,7 +82,7 @@ def test_shell_reads_stay_under_the_size_that_arrives_as_a_preview():
     prompts = run("none")["prompts"]
     assert all("Output too large" in p and "PARTIAL view" in p for p in prompts.values())
     simplification = prompts["simplification"]
-    assert "WIKI_VAULT=/v python3 /e/scripts/catalog.py entities`" in simplification
+    assert 'WIKI_VAULT="/v" python3 "/e/scripts/catalog.py" entities`' in simplification
     assert "catalog.py entities sources runbooks" not in simplification
     novelty = prompts["novelty:c1"]
     assert "log --oneline -150`" in novelty and "log --oneline --skip=150 -150`" in novelty
