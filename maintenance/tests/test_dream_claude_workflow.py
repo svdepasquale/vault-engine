@@ -17,7 +17,9 @@ const [script, argsJson, dead, refute] = process.argv.slice(1)
 const src = require('fs').readFileSync(script, 'utf8').replace(/^export const meta/m, 'const meta')
 const idea = { title: 't', kind: 'fix', pages: [], idea: 'i', first_step: 'f', value: 'v',
                premises: [], checked: {} }
+const prompts = {}
 const agent = async (p, o) => {
+  prompts[o.label] = p
   if (!p.split("\n").includes("Call the advisor only if stuck after 2+ serious attempts")) process.exitCode = 1
   if (o.label === dead) throw new Error('budget exhausted')
   if (o.label.startsWith('bridge') || ['open-threads', 'recurring-failures', 'simplification', 'reuse'].includes(o.label))
@@ -39,7 +41,7 @@ new AsyncFunction('agent', 'pipeline', 'parallel', 'phase', 'log', 'args', src)(
   agent, pipeline, parallel, () => {}, () => {}, JSON.parse(argsJson))
   .then(r => console.log(JSON.stringify({ candidates: r.candidates.length,
     survivors: r.survivors.map(s => s.c.id), refuted: r.refuted, errored: r.errored,
-    shortlist: r.shortlist })))
+    shortlist: r.shortlist, prompts })))
 """
 
 ARGS = {"vault": "/v", "engine": "/e",
@@ -70,3 +72,18 @@ def test_throwing_gate_reports_the_candidate_even_when_another_is_refuted():
     assert [(x["id"], x["gate"]) for x in out["refuted"]] == [("c1", "premises")]
     assert [(e["id"], e["gate"]) for e in out["errored"]] == [("c2", "threw")]
     assert out["shortlist"] is None
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_shell_reads_stay_under_the_size_that_arrives_as_a_preview():
+    # A shell result over about 30,000 characters reaches an agent as a 2 KB preview:
+    # the catalog and the log are asked for in parts, and every agent is told what
+    # a saved result and a partial Read look like.
+    prompts = run("none")["prompts"]
+    assert all("Output too large" in p and "PARTIAL view" in p for p in prompts.values())
+    simplification = prompts["simplification"]
+    assert "WIKI_VAULT=/v python3 /e/scripts/catalog.py entities`" in simplification
+    assert "catalog.py entities sources runbooks" not in simplification
+    novelty = prompts["novelty:c1"]
+    assert "log --oneline -150`" in novelty and "log --oneline --skip=150 -150`" in novelty
+    assert "-300" not in novelty
