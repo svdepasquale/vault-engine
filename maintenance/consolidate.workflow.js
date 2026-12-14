@@ -1,14 +1,20 @@
 // Consolidation pass over journal-shaped vault pages (vault CLAUDE.md §Consolidate),
 // first run 2026-10-06/07 (12 pages in two waves: 6 then 15 agents).
-// Per unit: an Opus draft written ONLY to the scratchpad (read the vault through
-// `git show <base>:<path>`), an independent Sonnet verifier (lost / drift /
-// unsupported), an Opus revision that applies or rejects each finding. Nothing here
-// writes the vault: the caller applies one unit at a time — check the live page's
-// blob still equals the base blob, copy the draft, run the gate (same gold files
-// before and after), commit with the ledger saved under
+// Per unit: an Opus draft written ONLY to the scratchpad, an independent Sonnet
+// verifier (lost / drift / unsupported), an Opus revision that applies or rejects
+// each finding. Nothing here writes the vault: the caller applies one unit at a
+// time — check the live page's blob still equals the base blob, copy the draft, run
+// the gate (same gold files before and after), commit with the ledger saved under
 // <vault>/maintenance/consolidation-ledger/. Multi-agent: only on the user's go.
+//
+// The agents read each old page from a file, never from `git show` output: a shell
+// result over about 30,000 characters reaches an agent as a saved-file notice and a
+// 2 KB preview, with no error, and most consolidated pages are larger than that.
+// The caller writes the files and builds `args` with one command, then fills each
+// unit's `notes`:
+//   python3 <vault-engine>/maintenance/consolidate-units.py --out <scratch> [--base <commit>] <unit> ...
 // Run: Workflow({scriptPath: "<vault-engine>/maintenance/consolidate.workflow.js",
-//   args: {vault, base, out, date, units: [{id, pages: [{path, kb}], notes}]}})
+//   args: {vault, base, out, date, units: [{id, pages: [{path, kb, old_file, lines}], notes}]}})
 export const meta = {
   name: 'vault-consolidate',
   description: 'Consolidate journal-shaped vault pages: draft rewrite, independent verify, revise (drafts in scratchpad only, no vault writes)',
@@ -24,6 +30,17 @@ const BASE = args.base
 const OUT = args.out
 const DATE = args.date
 
+// Before any agent is paid for: args written by hand in the old shape have no files.
+for (const u of args.units) for (const p of u.pages) {
+  if (typeof p.old_file !== 'string' || !p.old_file || !Number.isInteger(p.lines) || p.lines < 1)
+    throw new Error(`unit ${u.id}, ${p.path}: no old_file or lines — build args with maintenance/consolidate-units.py`)
+}
+
+// What an agent says it read of each OLD file. Checked in code (unread, below): an
+// answer that looks complete can rest on the first part of a long file.
+const OLD_READ = { type: 'array', items: { type: 'object', properties: {
+  path: { type: 'string' }, last_line: { type: 'integer' } }, required: ['path', 'last_line'] } }
+
 const DRAFT_SCHEMA = {
   type: 'object',
   properties: {
@@ -34,9 +51,10 @@ const DRAFT_SCHEMA = {
     ledger_file: { type: 'string' },
     uncertain: { type: 'array', items: { type: 'string' } },
     cited_headings_kept: { type: 'array', items: { type: 'string' } },
+    old_read: OLD_READ,
     notes: { type: 'string' },
   },
-  required: ['drafts', 'ledger_file', 'uncertain', 'notes'],
+  required: ['drafts', 'ledger_file', 'uncertain', 'old_read', 'notes'],
 }
 
 const VERIFY_SCHEMA = {
@@ -48,8 +66,9 @@ const VERIFY_SCHEMA = {
       why: { type: 'string' }, fix: { type: 'string' } },
       required: ['kind', 'page', 'why', 'fix'] } },
     verdict: { type: 'string' },
+    old_read: OLD_READ,
   },
-  required: ['findings', 'verdict'],
+  required: ['findings', 'verdict', 'old_read'],
 }
 
 const REVISE_SCHEMA = {
@@ -67,16 +86,20 @@ const REVISE_SCHEMA = {
 }
 
 const ADVISOR = 'Call the advisor only if stuck after 2+ serious attempts'
-const pageList = (u) => u.pages.map(p => `- ${p.path} (${p.kb} KB)`).join('\n')
+const oldList = (u) => u.pages.map(p => `- ${p.old_file} (the base version of ${p.path}, ${p.kb} KB)`).join('\n')
+// The line count stays out of the prompts: the agent reports where it stopped.
+const WHOLE = 'A tool result is not always the whole thing: a shell result over about 30,000 characters comes back as "Output too large ... Full output saved to: <file>" with a 2 KB preview, and a Read of a long file as a "PARTIAL view" of its first lines. Read the rest before you use either: the saved file with Read; a long file with `allow_large: true`, or with `offset` from the next line.'
+const OLD_READ_ASK = 'old_read (for each page, its vault path and the number of the last line Read returned for its OLD file)'
 
 function draftPrompt(u) {
   return `${ADVISOR}
 You consolidate pages of a personal knowledge vault. Vault: ${V} (a git repo; plain markdown under wiki/, English only). Today is ${DATE}.
 
-STRICT WRITE RULE: do not modify, create or delete anything under ${V} — no edits, no commits, no index refresh. Read the vault through git: \`git -C ${V} show ${BASE}:<path>\` is the exact version you consolidate (base commit ${BASE}). Write ONLY under ${OUT}/${u.id}/ (create the directory).
+STRICT WRITE RULE: do not modify, create or delete anything under ${V} — no edits, no commits, no index refresh. Write ONLY under ${OUT}/${u.id}/ (create the directory); the OLD files below are read-only.
 
-Pages in this unit:
-${pageList(u)}
+OLD — the exact versions you consolidate (base commit ${BASE}), one file per page:
+${oldList(u)}
+Read each OLD file with the Read tool, whole, to its last line; never print it through the shell. ${WHOLE}
 
 Unit notes: ${u.notes}
 
@@ -94,7 +117,7 @@ Deliverables, all under ${OUT}/${u.id}/:
 1. For each page, the full new file at ${OUT}/${u.id}/<basename of its path>.
 2. ${OUT}/${u.id}/ledger.md: one line per old section or block — "old heading (bytes) → kept / rewritten / moved to X / left to git (why)" — plus every dropped statement that carried a number or a decision, with where it went.
 
-Return the structured result: drafts (vault path, draft file, old and new byte sizes), the ledger path, the uncertain statements (quote + why), the cited headings you kept, short notes.`
+Return the structured result: drafts (vault path, draft file, old and new byte sizes), the ledger path, the uncertain statements (quote + why), the cited headings you kept, ${OLD_READ_ASK}, short notes.`
 }
 
 function verifyPrompt(u, d) {
@@ -103,19 +126,20 @@ You are an independent, skeptical verifier of a wiki page rewrite. READ-ONLY: do
 
 Vault: ${V} (plain markdown, English). Convention (vault CLAUDE.md §Consolidate): a page keeps the current state, decisions with reasons, user decisions, rejected alternatives with their numbers, open items and live gotchas; session narrative leaves because git keeps every version.
 
-OLD versions — read each with \`git -C ${V} show ${BASE}:<path>\`:
-${pageList(u)}
+OLD versions — the files at base commit ${BASE}, one per page:
+${oldList(u)}
 NEW versions (drafts):
 ${d.drafts.map(x => `- ${x.draft_file} (for ${x.path})`).join('\n')}
 Ledger: ${d.ledger_file}
 Pages the new version points to may hold moved material: read them (\`git -C ${V} show ${BASE}:<path>\`) before calling something lost.
+${WHOLE}
 
-Read each OLD version completely, then the NEW one and the ledger. Report:
+Read each OLD file completely with the Read tool (never through the shell), then the NEW one and the ledger. Report:
 1. LOST — a statement in OLD that is (a) still current as of ${DATE} (a later dated section can supersede an earlier one; superseded, deleted, retired, abandoned or struck-through items are NOT current), (b) absent from NEW and from the pages it points to, and (c) not deliberately left to git by the ledger as session narrative or snapshot. Only what a future session would need: configuration facts, gotchas, decisions and their reasons, user decisions, open to-dos, numbers that drive a decision.
 2. DRIFT — a decision, user decision, number, date or causal claim that NEW states differently (weaker, stronger, wrong number or date, lost qualifier, wrong attribution).
 3. UNSUPPORTED — a factual statement in NEW that neither OLD nor a page it points to supports (pointers excepted).
 Also check: frontmatter preserved (relations block identical to OLD), every heading other pages cite with § kept (\`git -C ${V} grep ... ${BASE} -- wiki\`), every old wikilink target still linked.
-Be strict and specific: for each finding give the page, the verbatim OLD quote (max 200 chars), the NEW quote if relevant, why it matters in one sentence, and the exact fix. At most 25 findings, most important first. End with a one-line verdict.`
+Be strict and specific: for each finding give the page, the verbatim OLD quote (max 200 chars), the NEW quote if relevant, why it matters in one sentence, and the exact fix. At most 25 findings, most important first. End with a one-line verdict. Also return ${OLD_READ_ASK}.`
 }
 
 function revisePrompt(u, d, v) {
@@ -125,8 +149,9 @@ You revise draft rewrites of vault pages after an independent verification. Writ
 Drafts:
 ${d.drafts.map(x => `- ${x.draft_file} (for ${x.path})`).join('\n')}
 Ledger: ${d.ledger_file}
-OLD versions: \`git -C ${V} show ${BASE}:<path>\` for each of:
-${pageList(u)}
+OLD versions — the files at base commit ${BASE} (read-only: Read them or search them with Grep, never print them through the shell):
+${oldList(u)}
+${WHOLE}
 
 Verifier findings (JSON):
 ${JSON.stringify(v.findings, null, 1)}
@@ -134,16 +159,32 @@ ${JSON.stringify(v.findings, null, 1)}
 For each finding, check it against OLD (and any page it cites). If it is correct, apply the fix in the draft, keeping the consolidation rules: current state, decisions with reasons, user decisions verbatim, open items as a checklist, cited § headings worded as before, the relations block untouched, no invented facts. If it is wrong — OLD does not say that, the statement is superseded, or the ledger deliberately left it to git as narrative — reject it with a one-sentence reason. Append a "## Verifier findings" section to the ledger listing what you applied (one line each) and what you rejected (with the reason). Return the structured result.`
 }
 
+// The unit's pages whose OLD file the agent does not report reading to its last
+// non-empty line (no entry counts as unread). It shows that the end was reached,
+// not that every line before it was read.
+const unread = (u, r) => u.pages.filter(p => {
+  const e = (Array.isArray(r.old_read) ? r.old_read : []).find(x => x && typeof x.path === 'string' &&
+    (x.path === p.path || x.path === p.old_file || x.path.endsWith('/' + p.path)))
+  return !(e && Number.isInteger(e.last_line) && e.last_line >= p.lines)
+}).map(p => p.path)
+const cutShort = (u, stage, r) => {
+  const pages = unread(u, r)
+  return pages.length ? { unit: u.id, error: `${stage}-incomplete`, unread: pages } : null
+}
+
 phase('Draft')
 // A dead agent (quota, API error) returns null: the unit becomes an error entry
 // that the later stages pass through, so the other units' results survive and
-// the caller sees which unit to resume.
+// the caller sees which unit to resume. An answer built on a partial read of an
+// OLD file becomes an error entry too, before anything relies on it: a verifier
+// that saw the first part of a page has nothing to report as lost, and zero
+// findings would otherwise pass the draft unrevised.
 const results = await pipeline(
   args.units,
   (u) => agent(draftPrompt(u), { label: `draft:${u.id}`, phase: 'Draft', schema: DRAFT_SCHEMA })
-    .then(d => d || { unit: u.id, error: 'draft' }),
+    .then(d => !d ? { unit: u.id, error: 'draft' } : cutShort(u, 'draft', d) || d),
   (d, u) => d.error ? d : agent(verifyPrompt(u, d), { label: `verify:${u.id}`, phase: 'Verify', schema: VERIFY_SCHEMA, model: 'sonnet', effort: 'high' })
-    .then(v => (v ? { d, v } : { unit: u.id, error: 'verify' })),
+    .then(v => !v ? { unit: u.id, error: 'verify' } : cutShort(u, 'verify', v) || { d, v }),
   (x, u) => {
     if (x.error) return x
     const { d, v } = x
@@ -158,7 +199,11 @@ const all = results.map((r, i) => r || { unit: args.units[i].id, error: 'stage t
 const done = all.filter(r => !r.error)
 const errored = all.filter(r => r.error)
 log(`${done.length}/${args.units.length} units finished`)
-if (errored.length) log(`unfinished units (resume to re-run them): ${errored.map(r => `${r.unit} (${r.error})`).join(', ')}`)
+const dead = errored.filter(r => !r.unread)
+const cut = errored.filter(r => r.unread)
+if (dead.length) log(`unfinished units (resume to re-run them): ${dead.map(r => `${r.unit} (${r.error})`).join(', ')}`)
+// A resume replays an agent's answer from its cache, so it would return the same partial read.
+if (cut.length) log(`units stopped before the end of an OLD file (run them again in a new run, not a resume): ${cut.map(r => `${r.unit} (${r.error}: ${r.unread.join(', ')})`).join('; ')}`)
 return done.map(r => ({
   unit: r.unit,
   drafts: r.revise.final_drafts,
@@ -169,4 +214,4 @@ return done.map(r => ({
   applied: r.revise.applied,
   rejected: r.revise.rejected,
   notes: [r.draft.notes, r.revise.notes].filter(Boolean).join(' | '),
-})).concat(errored.map(r => ({ unit: r.unit, error: r.error })))
+})).concat(errored.map(r => (r.unread ? { unit: r.unit, error: r.error, unread: r.unread } : { unit: r.unit, error: r.error })))
