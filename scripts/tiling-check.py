@@ -14,7 +14,8 @@ Security model:
 
 Feature-gated: exits 10 if the backend is unreachable or 11 if it does not
 serve the embedding model, so the calling skill can no-op gracefully. Exits 0
-on success. Exit 3 on cache corruption. Exit 2 on usage error.
+on success. Exit 3 on cache corruption. Exit 2 on usage error. Exit 5 when a
+page could not be embedded: the report is still written, without that page.
 
 Concurrency:
 - Locks `.vault-meta/.tiling.lock` (flock exclusive) around cache I/O.
@@ -71,6 +72,7 @@ EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_CACHE_CORRUPT = 3
 EXIT_SCALE_EXCEEDED = 4
+EXIT_EMBED_ERRORS = 5
 EXIT_NO_BACKEND = 10
 EXIT_NO_MODEL = 11
 
@@ -151,6 +153,8 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
 def body_hash(body: str, model: str) -> str:
     h = hashlib.sha256()
     h.update(f"model={model}\n".encode("utf-8"))
+    # The cut below is part of what a vector means: another limit, another vector.
+    h.update(f"max_tokens={MAX_INPUT_TOKENS}\n".encode("utf-8"))
     h.update(body.encode("utf-8"))
     return h.hexdigest()
 
@@ -248,14 +252,73 @@ def included(path: Path, fm: dict) -> tuple[bool, str]:
 
 
 CHUNK_CHARS = 5500
+# The embedder's context, in tokens (nomic-embed-text v1.5: 2048). A chunk is cut
+# by paragraphs, so one long paragraph (a table, a log) can run past it.
+MAX_INPUT_TOKENS = int(os.environ.get("WIKI_TILING_MAX_TOKENS") or 2048)
+# How a backend words a refusal for length (llama-server: "input (N tokens) is too
+# large to process", "exceeds the available context size"). Any other HTTP error
+# — a busy server, a failed load — is not answered with a cut.
+LENGTH_REFUSALS = ("too large", "too long", "context size", "context length", "exceed")
+
+
+def _refused_for_length(exc: urllib.error.HTTPError) -> bool:
+    try:
+        body = exc.read(4096).decode("utf-8", "replace").lower()
+    except (OSError, ValueError):
+        return False
+    return any(words in body for words in LENGTH_REFUSALS)
+
+
+def _tokenize(text: str, model: str, url: str) -> list[int]:
+    data = _http_post_json(
+        f"{url}/tokenize",
+        {"model": model, "content": text, "add_special": True},
+        EMBED_TIMEOUT_SEC,
+    )
+    tokens = data.get("tokens")
+    if not isinstance(tokens, list) or not all(isinstance(t, int) for t in tokens):
+        raise RuntimeError(f"backend returned no tokens: {str(data)[:200]}")
+    return tokens
+
+
+def _cut_to_context(text: str, model: str, url: str) -> list[int] | None:
+    """The input cut to the embedder's context, as tokens; None when it fits.
+
+    Ollama cut an over-long input itself: the first N-1 tokens and the closing
+    token. llama-server refuses it instead (HTTP 500, "too large to process"),
+    so the same cut is made here; the two then return the same vector (cosine
+    1.000000 on a 17,372-token chunk, 2026-12-14).
+    """
+    tokens = _tokenize(text, model, url)
+    if len(tokens) <= MAX_INPUT_TOKENS:
+        return None
+    closing = _tokenize("", model, url)[-1:]      # what the tokenizer appends to every input
+    if closing and tokens[-1:] == closing:
+        return tokens[:MAX_INPUT_TOKENS - 1] + closing
+    return tokens[:MAX_INPUT_TOKENS]
 
 
 def _embed_one(text: str, model: str, url: str) -> list[float]:
-    data = _http_post_json(
-        f"{url}/v1/embeddings",
-        {"model": model, "input": text},
-        EMBED_TIMEOUT_SEC,
-    )
+    try:
+        data = _http_post_json(
+            f"{url}/v1/embeddings",
+            {"model": model, "input": text},
+            EMBED_TIMEOUT_SEC,
+        )
+    except urllib.error.HTTPError as refused:
+        if not _refused_for_length(refused):
+            raise
+        try:
+            cut = _cut_to_context(text, model, url)
+        except (urllib.error.URLError, OSError, ValueError, RuntimeError):
+            cut = None                              # no /tokenize there: the refusal stands
+        if cut is None:
+            raise refused
+        data = _http_post_json(
+            f"{url}/v1/embeddings",
+            {"model": model, "input": cut},
+            EMBED_TIMEOUT_SEC,
+        )
     items = data.get("data")
     emb = items[0].get("embedding") if isinstance(items, list) and items else None
     if not isinstance(emb, list) or not emb:
@@ -451,6 +514,11 @@ def run_check(
         resolved_report.write_text(report, encoding="utf-8")
         log(f"report written: {resolved_report}")
 
+    if skipped_counts.get("embed_error"):
+        # A page left out makes every pair with it invisible: say so with the exit
+        # code, not only in the report's "skipped" line.
+        log(f"ERR: {skipped_counts['embed_error']} page(s) could not be embedded; the report leaves them out")
+        return EXIT_EMBED_ERRORS
     return EXIT_OK
 
 
