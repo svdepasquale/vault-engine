@@ -18,7 +18,8 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="node not installed")
 # label; pipeline() runs the stages in order and drops an item that throws.
 # old_read is what an agent that read every OLD file to its end would return,
 # except for the label in `partial`: one line short, or (with `omit`) without that
-# page; `style` picks how the page is named in it.
+# page; `style` picks how the page is named in it, and `percall` adds an earlier
+# entry for the first part of each file, as an agent that lists every Read call does.
 HARNESS = r"""
 const [script, argsJson, optsJson] = process.argv.slice(1)
 const A = JSON.parse(argsJson), opts = JSON.parse(optsJson)
@@ -27,7 +28,10 @@ const calls = [], prompts = {}, logs = []
 const named = (p) => opts.style === 'old_file' ? p.old_file : opts.style === 'absolute' ? `${A.vault}/${p.path}` : p.path
 const oldRead = (label) => A.units.find(u => u.id === label.split(':')[1]).pages
   .filter(p => !(label === opts.partial && p.path === opts.omit))
-  .map(p => ({ path: named(p), last_line: label === opts.partial && !opts.omit ? p.lines - 1 : p.lines }))
+  .flatMap(p => {
+    const last = { path: named(p), last_line: label === opts.partial && !opts.omit ? p.lines - 1 : p.lines }
+    return opts.percall ? [{ path: named(p), last_line: 1 }, last] : [last]
+  })
 const fill = (s, label) => Object.fromEntries((s.required || []).map(k => {
   const t = s.properties[k].type
   if (k === 'findings') return [k, opts.nofindings ? [] : [{ kind: 'LOST', page: 'p', why: 'w', fix: 'f' }]]
@@ -131,6 +135,12 @@ def test_zero_findings_after_a_complete_read_skip_the_revision():
 @pytest.mark.parametrize("style", ["old_file", "absolute"])
 def test_a_page_named_by_its_file_or_full_path_is_still_matched(style):
     assert [x.get("error") for x in ok(style=style)["result"]] == [None, None]
+
+
+def test_one_entry_per_read_call_counts_as_far_as_the_furthest():
+    assert [x.get("error") for x in ok(percall=True)["result"]] == [None, None]
+    cut = ok(percall=True, partial="verify:u1")["result"]
+    assert {x["unit"]: x.get("error") for x in cut} == {"u1": "verify-incomplete", "u2": None}
 
 
 @pytest.mark.parametrize("drop", ["old_file", "lines"])

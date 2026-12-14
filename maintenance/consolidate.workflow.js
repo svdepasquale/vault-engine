@@ -161,11 +161,14 @@ For each finding, check it against OLD (and any page it cites). If it is correct
 
 // The unit's pages whose OLD file the agent does not report reading to its last
 // non-empty line (no entry counts as unread). It shows that the end was reached,
-// not that every line before it was read.
+// not that every line before it was read. An agent may give one entry per Read
+// call of a long file: the furthest one counts.
 const unread = (u, r) => u.pages.filter(p => {
-  const e = (Array.isArray(r.old_read) ? r.old_read : []).find(x => x && typeof x.path === 'string' &&
-    (x.path === p.path || x.path === p.old_file || x.path.endsWith('/' + p.path)))
-  return !(e && Number.isInteger(e.last_line) && e.last_line >= p.lines)
+  const last = (Array.isArray(r.old_read) ? r.old_read : [])
+    .filter(x => x && typeof x.path === 'string' && Number.isInteger(x.last_line) &&
+      (x.path === p.path || x.path === p.old_file || x.path.endsWith('/' + p.path)))
+    .reduce((m, x) => Math.max(m, x.last_line), 0)
+  return last < p.lines
 }).map(p => p.path)
 const cutShort = (u, stage, r) => {
   const pages = unread(u, r)
