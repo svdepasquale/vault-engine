@@ -36,6 +36,7 @@ def vault(tmp_path):
     (v / "wiki" / "entities" / "a.md").write_text(V2, encoding="utf-8")
     (v / "wiki" / "sources" / "b.md").write_text("# B\nno newline at the end", encoding="utf-8")
     (v / "wiki" / "sources" / "a.md").write_text("# another a\n", encoding="utf-8")
+    (v / "wiki" / "sources" / "ledger.md").write_text("# a page with the ledger's name\n", encoding="utf-8")
     git(v, "add", "-A"); git(v, "commit", "-qm", "two")
     (v / "wiki" / "entities" / "a.md").write_text("# A\n\nuncommitted\n", encoding="utf-8")
     return v, first, git(v, "rev-parse", "HEAD")
@@ -52,13 +53,14 @@ def test_it_writes_the_base_version_and_prints_the_args(vault, tmp_path):
     r = run(v, "--out", str(out), "--base", first[:10], "--date", "2026-01-02", "u1=wiki/entities/a.md")
     assert r.returncode == 0, r.stderr
     args = json.loads(r.stdout)
-    old = out / "old" / "u1" / "wiki" / "entities" / "a.md"
+    old = out / "old" / first[:12] / "u1" / "wiki" / "entities" / "a.md"
     assert args == {"vault": str(v.resolve()), "base": first, "out": str(out.resolve()), "date": "2026-01-02",
                     "units": [{"id": "u1", "notes": "", "pages": [
                         {"path": "wiki/entities/a.md", "kb": round(len(V1.encode()) / 1024, 1),
                          "old_file": str(old.resolve()), "lines": 5}]}]}
     assert old.read_bytes() == V1.encode()                       # the commit, not the working tree
-    assert stat.S_IMODE(old.stat().st_mode) == 0o444
+    assert stat.S_IMODE(old.stat().st_mode) == 0o400            # page text: the owner's, read-only
+    assert stat.S_IMODE((out / "old").stat().st_mode) == 0o700
     assert not (out / "u1").exists()                             # the unit's own directory is the agents'
 
 
@@ -72,31 +74,42 @@ def test_default_base_is_head_and_a_bare_path_names_its_unit(vault, tmp_path):
     assert [p["lines"] for p in args["units"][1]["pages"]] == [2, 1]     # no final newline: still two lines
 
 
-def test_a_second_run_replaces_the_read_only_copy(vault, tmp_path):
-    v, first, _ = vault
+def test_a_second_run_keeps_the_copies_of_another_base(vault, tmp_path):
+    # The args of an earlier run must keep naming the version they were built on.
+    v, first, head = vault
     out = tmp_path / "out"
-    assert run(v, "--out", str(out), "--base", first, "u1=wiki/entities/a.md").returncode == 0
-    r = run(v, "--out", str(out), "u1=wiki/entities/a.md")
-    assert r.returncode == 0, r.stderr
-    assert (out / "old" / "u1" / "wiki" / "entities" / "a.md").read_text(encoding="utf-8") == V2
+    one = json.loads(run(v, "--out", str(out), "--base", first, "u1=wiki/entities/a.md").stdout)
+    for _ in range(2):                                           # the same base twice: the copy is replaced
+        r = run(v, "--out", str(out), "u1=wiki/entities/a.md")
+        assert r.returncode == 0, r.stderr
+    two = json.loads(r.stdout)
+    assert Path(one["units"][0]["pages"][0]["old_file"]).read_text(encoding="utf-8") == V1
+    assert Path(two["units"][0]["pages"][0]["old_file"]).read_text(encoding="utf-8") == V2
+    assert two["base"] == head
 
 
-@pytest.mark.parametrize("units", [
-    ["u1=wiki/entities/a.md", "u2=wiki/sources/b.md"],     # b.md does not exist at the first commit
-    ["old=wiki/entities/a.md"],                            # the old files' own directory
-    ["bad id=wiki/entities/a.md"],
-    ["u1="],
-    ["u1=entities/a.md"],
-    ["u1=wiki/../wiki/entities/a.md"],
-    ["u1=wiki/entities/a.txt"],
-    ["u1=wiki/entities/a.md,wiki/sources/a.md"],           # both drafts would be <out>/u1/a.md
-    ["u1=wiki/entities/a.md", "u1=wiki/entities/a.md"],
+# Every page named here exists at the base (the second commit), except where the
+# case is the missing page: each case fails for the reason its message gives.
+@pytest.mark.parametrize("units, message", [
+    (["u1=wiki/entities/a.md", "u2=wiki/sources/missing.md"], "does not exist at"),
+    (["old=wiki/entities/a.md"], "unit id 'old'"),         # the old files' own directory
+    (["OLD=wiki/entities/a.md"], "unit id 'OLD'"),         # the same directory where case is ignored
+    (["bad id=wiki/entities/a.md"], "unit id 'bad id'"),
+    (["u1="], "names no page"),
+    (["u1=entities/a.md"], "under wiki/"),
+    (["u1=wiki/../wiki/entities/a.md"], "under wiki/"),
+    (["u1=wiki/entities/a.txt"], "under wiki/"),
+    (["u1=wiki/entities/a.md,wiki/sources/a.md"], "same file name"),     # both drafts would be <out>/u1/a.md
+    (["u1=wiki/entities/a.md,wiki/sources/A.md"], "same file name"),
+    (["u1=wiki/sources/ledger.md"], "the unit's ledger"),                # <out>/u1/ledger.md is the ledger
+    (["u1=wiki/entities/a.md", "u1=wiki/sources/b.md"], "share an id"),
+    (["u1=wiki/entities/a.md", "U1=wiki/sources/b.md"], "share an id"),
 ])
-def test_a_bad_argument_writes_nothing(vault, tmp_path, units):
-    v, first, _ = vault
+def test_a_bad_argument_writes_nothing(vault, tmp_path, units, message):
+    v, _, head = vault
     out = tmp_path / "out"
-    r = run(v, "--out", str(out), "--base", first, *units)
-    assert r.returncode == 2 and r.stdout == "" and r.stderr.strip()
+    r = run(v, "--out", str(out), "--base", head, *units)
+    assert r.returncode == 2 and r.stdout == "" and message in r.stderr
     assert not out.exists()
 
 
@@ -106,12 +119,33 @@ def test_an_absolute_page_path_is_refused(vault, tmp_path):
     assert r.returncode == 2 and not (tmp_path / "out").exists()
 
 
-def test_an_unknown_base_or_an_out_inside_the_vault_is_refused(vault, tmp_path):
+def test_an_unknown_base_is_refused(vault, tmp_path):
     v, _, _ = vault
     r = run(v, "--out", str(tmp_path / "out"), "--base", "no-such-commit", "wiki/entities/a.md")
-    assert r.returncode == 2 and not (tmp_path / "out").exists()
+    assert r.returncode == 2 and "is not a commit" in r.stderr and not (tmp_path / "out").exists()
+
+
+def test_an_out_inside_the_vault_or_this_repo_is_refused(vault):
+    v, _, _ = vault
     r = run(v, "--out", str(v / "scratch"), "wiki/entities/a.md")
     assert r.returncode == 2 and "inside the vault" in r.stderr and not (v / "scratch").exists()
+    # Page text in the code's checkout is one `git add` away from a public repository.
+    inside = SCRIPT.parent / "tests" / "no-such-scratch"
+    r = run(v, "--out", str(inside), "wiki/entities/a.md")
+    assert r.returncode == 2 and "vault-engine checkout" in r.stderr and not inside.exists()
+
+
+def test_a_symlink_under_out_cannot_carry_a_copy_into_the_vault(vault, tmp_path):
+    # An existing copy is replaced: through a link into the vault that would be a page.
+    v, first, _ = vault
+    out = tmp_path / "out"
+    (out / "old" / first[:12]).mkdir(parents=True)
+    (out / "old" / first[:12] / "u1").symlink_to(v, target_is_directory=True)
+    live = v / "wiki" / "entities" / "a.md"
+    before = live.read_bytes()                                   # the uncommitted version
+    r = run(v, "--out", str(out), "--base", first, "u1=wiki/entities/a.md")
+    assert r.returncode == 2 and "leads outside --out" in r.stderr and r.stdout == ""
+    assert live.read_bytes() == before
 
 
 def test_a_wrong_vault_path_fails_and_creates_nothing(tmp_path):

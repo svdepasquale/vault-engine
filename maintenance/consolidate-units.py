@@ -7,8 +7,11 @@ as a saved-file notice and a 2 KB preview, with no error; a file opened with Rea
 comes whole or as an announced first part. So the caller writes each page's blob at
 the base commit to a file first, with this script, and the agents read the files:
 
-  <out>/old/<unit>/<path>     one read-only copy per page, outside <out>/<unit>/,
-                              the only directory a unit's agents may write
+  <out>/old/<base>/<unit>/<path>   one copy per page, readable by its owner only
+                                   and outside <out>/<unit>/, the only directory a
+                                   unit's agents may write; <base> is the commit's
+                                   first 12 characters, so the args of an earlier
+                                   run keep naming the version they were built on
 
 It prints the whole `args` object for the Workflow call:
 
@@ -17,7 +20,9 @@ It prints the whole `args` object for the Workflow call:
 
 `lines` is the number of the last non-empty line, which the workflow compares with
 the last line each agent says it read. No model, no network; it reads the vault
-through git and writes only under --out.
+through git and writes only under --out, which may be neither inside the vault nor
+inside this repository (page text has no place in the code's checkout), and it
+refuses a destination that a symlink under --out would carry somewhere else.
 
 Usage:
   consolidate-units.py --out DIR [--base COMMIT] [--date YYYY-MM-DD] UNIT [UNIT ...]
@@ -39,8 +44,10 @@ from pathlib import Path
 # Data and code are separate repos: this file belongs to vault-engine, the vault
 # it works on is WIKI_VAULT (default ~/projects/knowledge-vault).
 VAULT = Path(os.environ.get("WIKI_VAULT") or Path.home() / "projects" / "knowledge-vault").resolve()
+ENGINE = Path(__file__).resolve().parent.parent
 UNIT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
-OLD_DIR = "old"   # <out>/old/: a unit may not take this name
+OLD_DIR = "old"        # <out>/old/: a unit may not take this name
+LEDGER = "ledger.md"   # each unit's ledger is written beside its drafts
 
 
 class BadArgument(Exception):
@@ -64,7 +71,7 @@ def parse_unit(spec):
     paths = [p for p in (rest if sep else spec).split(",") if p]
     if not sep:
         uid = Path(spec).stem
-    if not UNIT_ID.match(uid) or uid == OLD_DIR:
+    if not UNIT_ID.match(uid) or uid.lower() == OLD_DIR:
         raise BadArgument(f"unit id {uid!r}: letters, digits, '.', '_' and '-', and not '{OLD_DIR}'")
     if not paths:
         raise BadArgument(f"unit {uid!r} names no page")
@@ -72,9 +79,12 @@ def parse_unit(spec):
         parts = Path(p).parts
         if Path(p).is_absolute() or parts[:1] != ("wiki",) or ".." in parts or not p.endswith(".md"):
             raise BadArgument(f"{p!r}: a page is a path under wiki/ ending in .md, relative to the vault")
-    names = [Path(p).name for p in paths]
+    # The agents write each draft as <out>/<unit>/<file name>, beside the unit's
+    # ledger; names are compared without case, as the usual macOS volume does.
+    names = [Path(p).name.lower() for p in paths]
+    if LEDGER in names:
+        raise BadArgument(f"unit {uid!r}: a page named {LEDGER} would collide with the unit's ledger")
     if len(set(names)) != len(names):
-        # The agents write each draft as <out>/<unit>/<file name>: two would collide.
         raise BadArgument(f"unit {uid!r} has two pages with the same file name")
     return uid, paths
 
@@ -92,12 +102,14 @@ def main(argv=None):
         return 4
     out = Path(args.out).expanduser().resolve()
     try:
-        if out == VAULT or VAULT in out.parents:
-            raise BadArgument(f"--out {out} is inside the vault: nothing here writes the vault")
+        for root, why in ((VAULT, "the vault: nothing here writes the vault"),
+                          (ENGINE, "the vault-engine checkout: page text has no place in the code's repository")):
+            if out == root or root in out.parents:
+                raise BadArgument(f"--out {out} is inside {why}")
         units = [parse_unit(u) for u in args.units]
-        ids = [uid for uid, _ in units]
+        ids = [uid.lower() for uid, _ in units]
         if len(set(ids)) != len(ids):
-            raise BadArgument("two units share an id")
+            raise BadArgument("two units share an id (compared without case: each id is a directory)")
         rev = git("rev-parse", "--verify", "--quiet", f"{args.base}^{{commit}}")
         if rev.returncode != 0:
             raise BadArgument(f"--base {args.base!r} is not a commit of {VAULT}")
@@ -112,6 +124,16 @@ def main(argv=None):
                 if not blob.stdout.strip():
                     raise BadArgument(f"{p} is empty at {base[:12]}")
                 blobs[p] = blob.stdout
+        # Where each copy goes, with every symlink already under --out followed: an
+        # existing copy is replaced, so a link into the vault would replace a page.
+        dests = {}
+        for uid, paths in units:
+            for p in paths:
+                dest = out / OLD_DIR / base[:12] / uid / p
+                real = dest.resolve()
+                if out not in real.parents:
+                    raise BadArgument(f"{dest} leads outside --out, to {real}: remove the symlink under {out}")
+                dests[uid, p] = dest
     except BadArgument as e:
         print(str(e), file=sys.stderr)
         return 2
@@ -121,12 +143,13 @@ def main(argv=None):
         pages = []
         for p in paths:
             data = blobs[p]
-            old = out / OLD_DIR / uid / p
+            old = dests[uid, p]
             old.parent.mkdir(parents=True, exist_ok=True)
+            (out / OLD_DIR).chmod(0o700)    # page text: the owner's only, whatever the umask
             if old.exists():
-                old.unlink()            # a second run for the same unit: the copy is read-only
-            old.write_bytes(data)
-            old.chmod(0o444)
+                old.unlink()                # a second run on the same base: the copy is read-only
+            with os.fdopen(os.open(old, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400), "wb") as fh:
+                fh.write(data)
             pages.append({"path": p, "kb": round(len(data) / 1024, 1), "old_file": str(old),
                           "lines": last_line(data.decode("utf-8", errors="replace"))})
         result.append({"id": uid, "pages": pages, "notes": ""})
