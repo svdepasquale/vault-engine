@@ -33,6 +33,7 @@ import math
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -189,7 +190,8 @@ def ask(prompt, model, max_tokens, reasoning):
     # pair took 494 s on LM Studio and ran out of budget.
     # llama-server takes "none" too (no reasoning tokens with Qwen4's own
     # template, 2026-12-14) and answers HTTP 400 to a level the model's template
-    # lacks: Qwen4 has low, high and xhigh, no medium.
+    # lacks: Qwen4 has low, high and xhigh, no medium. main() stops at such a
+    # refusal of the first pair.
     payload = {"model": model, "temperature": 0.1, "max_tokens": max_tokens,
                "stream": False, "messages": [{"role": "user", "content": prompt}]}
     if reasoning:
@@ -255,7 +257,7 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=1200)
     ap.add_argument("--reasoning", default="none",
                     help='reasoning_effort sent to the server ("none", "low", ...; "" to omit); a level '
-                         "the model's template lacks comes back as HTTP 400 on every pair")
+                         "the model's template lacks is refused (HTTP 400) and stops the scan at the first pair")
     ap.add_argument("--dry", action="store_true", help="list candidate pairs and exit")
     ap.add_argument("--dump", metavar="PATH",
                     help="no model: write the top --pairs passage pairs and every page pair above "
@@ -294,6 +296,15 @@ def main():
             link_b=f" — links to A: {'yes' if slug_a in links_b else 'no'}")
         try:
             r = ask(prompt, args.model, args.max_tokens, args.reasoning)
+        except urllib.error.HTTPError as e:
+            if e.code == 400 and k == 1:
+                # The request itself is refused — a reasoning level the model's template
+                # lacks, a model id the server does not have — and every pair would fail
+                # the same way: stop before an all-UNPARSED report replaces the last one.
+                detail = e.read(600).decode("utf-8", "replace").strip()
+                print(f"the server refused the request (HTTP 400): {detail}\nnothing written", file=sys.stderr)
+                return 2
+            r = {"content": "", "finish": f"error: {e}", "secs": None}
         except Exception as e:
             r = {"content": "", "finish": f"error: {e}", "secs": None}
         verdict = parse(r["content"])

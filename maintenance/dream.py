@@ -58,10 +58,9 @@ _spec.loader.exec_module(_scan)
 _rerank = _scan._rerank
 QWEN = "text-embedding-qwen3-embedding-0.6b"
 
-LOCAL = ("http://127.0.0.1:8080", "Qwen4-35B-A3B")     # llama-server on this machine
 BACKENDS = {
-    "local": LOCAL,
-    "ollama": LOCAL,    # the local backend's name until 2026-12-14 (Ollama on :11434): an old command line still runs
+    # llama-server on this machine (named `ollama`, on :11434, until 2026-12-14)
+    "local": ("http://127.0.0.1:8080", "Qwen4-35B-A3B"),
     # URL from WIKI_DREAM_EVO_URL or WIKI_LINT_EVO_URL (the same box), e.g. http://<llm-box>:8080
     "evo": (os.environ.get("WIKI_DREAM_EVO_URL") or os.environ.get("WIKI_LINT_EVO_URL") or "", "Qwen3.8-Flash-Next"),
 }
@@ -432,8 +431,8 @@ def render(ideas, dropped, header, out_path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--backend", choices=sorted(BACKENDS), default="local",
-                    help="llama-server on this machine (local; ollama is its old name) or a remote one "
-                         "(evo, WIKI_DREAM_EVO_URL); no fallback between them")
+                    help="llama-server on this machine (local) or a remote one (evo, WIKI_DREAM_EVO_URL); "
+                         "no fallback between them")
     ap.add_argument("--url", default=None, help="override the backend URL")
     ap.add_argument("--model", default=None, help="override the backend's default model id")
     ap.add_argument("--pairs", type=int, default=12)

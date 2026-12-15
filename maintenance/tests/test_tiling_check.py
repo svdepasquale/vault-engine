@@ -12,6 +12,8 @@ import os
 import subprocess
 import sys
 import threading
+
+import pytest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -22,10 +24,10 @@ CONTEXT = 16          # tokens, specials included
 OPEN, CLOSE = 101, 102
 
 
-def backend(tokenize: bool, busy: bool = False):
+def backend(tokenize: bool, busy: tuple | None = None):
     """A llama-server look-alike: one word is one token, [OPEN] … [CLOSE] around them.
 
-    busy: an over-long text gets HTTP 503 with no word about its length.
+    busy: (status, message) — an over-long text gets that answer, with no word about its length.
     """
     seen: list = []
 
@@ -53,7 +55,7 @@ def backend(tokenize: bool, busy: bool = False):
                 inp = body["input"]
                 n = len(inp) if isinstance(inp, list) else len(inp.split()) + 2
                 if n > CONTEXT and busy and not isinstance(inp, list):
-                    return self._send(503, {"error": {"code": 503, "message": "Loading model"}})
+                    return self._send(busy[0], {"error": {"code": busy[0], "message": busy[1]}})
                 if n > CONTEXT:
                     return self._send(500, {"error": {"code": 500, "message": f"input ({n} tokens) is too large to process"}})
                 seen.append(inp)
@@ -110,8 +112,10 @@ def test_a_page_that_cannot_be_embedded_fails_the_run(tmp_path):
     assert "embedded: 1" in r.stdout
 
 
-def test_an_error_that_is_not_about_length_gets_no_cut(tmp_path):
-    server, seen = backend(tokenize=True, busy=True)             # 503 "Loading model" for the long page
+@pytest.mark.parametrize("answer", [(503, "Loading model"), (429, "Rate limit exceeded"),
+                                    (503, "Maximum concurrent requests exceeded")])
+def test_an_error_that_is_not_about_length_gets_no_cut(tmp_path, answer):
+    server, seen = backend(tokenize=True, busy=answer)            # that answer for the long page
     try:
         long_body = " ".join(f"w{i}" for i in range(40))
         r = run(vault_with(tmp_path, {"long": long_body, "short": "a few words only"}), server.server_address[1])

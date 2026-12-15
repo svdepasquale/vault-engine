@@ -258,7 +258,10 @@ MAX_INPUT_TOKENS = int(os.environ.get("WIKI_TILING_MAX_TOKENS") or 2048)
 # How a backend words a refusal for length (llama-server: "input (N tokens) is too
 # large to process", "exceeds the available context size"). Any other HTTP error
 # — a busy server, a failed load — is not answered with a cut.
-LENGTH_REFUSALS = ("too large", "too long", "context size", "context length", "exceed")
+# Wordings that name the input's size or the context. A bare "exceed" is not one:
+# "Rate limit exceeded" (429) and "Maximum concurrent requests exceeded" (503) are
+# about load, and a cut made for them would cache a truncated vector.
+LENGTH_REFUSALS = ("too large", "too long", "context size", "context length")
 
 
 def _refused_for_length(exc: urllib.error.HTTPError) -> bool:

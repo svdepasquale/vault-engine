@@ -353,7 +353,7 @@ def test_a_501_without_the_schema_is_an_error_not_a_loop(dream, stub):
 
 
 def test_render_header_says_when_the_format_was_only_asked_for(dream, tmp_path):
-    header = {"date": "2026-11-29", "model": "m", "backend": "ollama", "seed": 1, "pairs": 1,
+    header = {"date": "2026-11-29", "model": "m", "backend": "local", "seed": 1, "pairs": 1,
               "band": ["50", "90"], "band_cos": [0.37, 0.51], "vault_sha": "abc"}
     out = tmp_path / "dream.md"
     dream.render([], [], {**header, "format": "prompt"}, out)

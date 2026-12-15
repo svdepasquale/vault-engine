@@ -80,3 +80,39 @@ def test_with_neighbours_leaves_chunks_without_an_overlap_as_they_are(tmp_path, 
     assert scan.with_neighbours(d) == "Alpha paragraph.\n\nBeta paragraph."
     assert scan.without_overlap("ends with a short tail", "tail and then more") == "tail and then more"   # under 20 characters: not a seed
 
+
+
+def scan_with_one_pair(tmp_path, monkeypatch, refusal):
+    """main() over one candidate pair, with a judge that answers `refusal` (an HTTP status) to every request."""
+    import io
+    import urllib.error
+    (tmp_path / "wiki").mkdir()
+    page(tmp_path, "alpha", "2026-01-02", "The port is 8080.")
+    page(tmp_path, "beta", "2026-01-03", "The port is 9090.")
+    scan = load(monkeypatch, tmp_path)
+    pair = (0.91, "wiki/alpha.md", {"_id": "c-1:0", "raw_text": "The port is 8080"},
+            "wiki/beta.md", {"_id": "c-2:0", "raw_text": "The port is 9090"})
+    monkeypatch.setattr(scan, "load_pairs", lambda n, min_cos: [pair, pair])
+    monkeypatch.setattr(scan, "with_neighbours", lambda d: d["raw_text"])
+
+    def refuse(prompt, model, max_tokens, reasoning):
+        raise urllib.error.HTTPError("http://judge", refusal, "refused", {}, io.BytesIO(b'{"error":"no such level"}'))
+
+    monkeypatch.setattr(scan, "ask", refuse)
+    out = tmp_path / "proposals.md"
+    out.write_text("the last round's report\n", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["semantic-scan.py", "--pairs", "2", "--out", str(out)])
+    return scan.main(), out.read_text(encoding="utf-8")
+
+
+def test_a_request_the_server_refuses_stops_the_scan_and_keeps_the_last_report(tmp_path, monkeypatch, capsys):
+    code, report = scan_with_one_pair(tmp_path, monkeypatch, 400)
+    assert code == 2
+    assert report == "the last round's report\n"
+    assert "refused the request (HTTP 400)" in capsys.readouterr().err
+
+
+def test_a_server_error_on_a_pair_is_recorded_and_the_scan_goes_on(tmp_path, monkeypatch):
+    code, report = scan_with_one_pair(tmp_path, monkeypatch, 503)
+    assert code == 0
+    assert report != "the last round's report\n"
