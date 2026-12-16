@@ -305,6 +305,12 @@ def main():
                 print(f"the server refused the request (HTTP 400): {detail}\nnothing written", file=sys.stderr)
                 return 2
             r = {"content": "", "finish": f"error: {e}", "secs": None}
+        except urllib.error.URLError as e:
+            if k == 1:     # nobody answers there: the same for every pair
+                print(f"no judge at {API}: {e.reason}\nstart the server, or point WIKI_SCAN_URL at it; "
+                      "nothing written", file=sys.stderr)
+                return 2
+            r = {"content": "", "finish": f"error: {e}", "secs": None}
         except Exception as e:
             r = {"content": "", "finish": f"error: {e}", "secs": None}
         verdict = parse(r["content"])

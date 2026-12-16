@@ -83,7 +83,7 @@ def test_with_neighbours_leaves_chunks_without_an_overlap_as_they_are(tmp_path, 
 
 
 def scan_with_one_pair(tmp_path, monkeypatch, refusal):
-    """main() over one candidate pair, with a judge that answers `refusal` (an HTTP status) to every request."""
+    """main() over two pairs, with a judge that answers `refusal` (an HTTP status) to every request; None: nobody listens."""
     import io
     import urllib.error
     (tmp_path / "wiki").mkdir()
@@ -96,6 +96,8 @@ def scan_with_one_pair(tmp_path, monkeypatch, refusal):
     monkeypatch.setattr(scan, "with_neighbours", lambda d: d["raw_text"])
 
     def refuse(prompt, model, max_tokens, reasoning):
+        if refusal is None:
+            raise urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
         raise urllib.error.HTTPError("http://judge", refusal, "refused", {}, io.BytesIO(b'{"error":"no such level"}'))
 
     monkeypatch.setattr(scan, "ask", refuse)
@@ -116,3 +118,10 @@ def test_a_server_error_on_a_pair_is_recorded_and_the_scan_goes_on(tmp_path, mon
     code, report = scan_with_one_pair(tmp_path, monkeypatch, 503)
     assert code == 0
     assert report != "the last round's report\n"
+
+
+def test_a_scan_with_no_server_listening_keeps_the_last_report(tmp_path, monkeypatch, capsys):
+    code, report = scan_with_one_pair(tmp_path, monkeypatch, None)
+    assert code == 2
+    assert report == "the last round's report\n"
+    assert "Connection refused" in capsys.readouterr().err
