@@ -136,8 +136,9 @@ def run_script(name, args, stdin_text=None):
 
     The child never inherits this process's stdin or stdout: stdin carries the
     client's next messages and stdout must hold protocol messages only. It leads
-    its own session, so that a timeout kills the embedder it started too
-    (recall.py's reason: llama-embedding outlives a killed retrieve.py).
+    its own session, so that a timeout, or this server being stopped, kills the
+    embedder it started too (recall.py's reason: llama-embedding outlives a
+    killed retrieve.py).
     """
     cmd = [sys.executable, str(SCRIPTS_DIR / name), *args]
     try:
@@ -148,13 +149,15 @@ def run_script(name, args, stdin_text=None):
         raise ToolError(f"{name} could not start: {e}")
     try:
         out, err = proc.communicate(input=stdin_text or "", timeout=timeout_seconds())
-    except subprocess.TimeoutExpired:
+    except BaseException as e:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         proc.communicate()
-        raise ToolError(f"{name} did not answer in {timeout_seconds():g} s")
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise ToolError(f"{name} did not answer in {timeout_seconds():g} s")
+        raise
     if proc.returncode != 0:
         detail = (err or out or "").strip()[-MAX_ERROR_CHARS:]
         raise ToolError(f"{name} exited {proc.returncode}: {detail}")
@@ -348,6 +351,8 @@ def error(ident, code, message):
 
 
 def main():
+    for sig in (signal.SIGTERM, signal.SIGHUP):        # leave through run_script's clean-up
+        signal.signal(sig, lambda number, _frame: sys.exit(128 + number))
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
     while True:
         raw = stdin.readline()

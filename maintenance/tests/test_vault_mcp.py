@@ -203,30 +203,53 @@ def test_a_child_that_takes_too_long_is_a_tool_error_not_a_hang(vault, tmp_path)
     assert replies[1]["result"] == {}
 
 
-def test_a_timeout_kills_what_the_script_started_too(vault, tmp_path):
+def server_with_a_slow_search(tmp_path):
+    """The server beside a retrieve.py that starts a child (as it starts llama-embedding) and hangs."""
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     (scripts / "vault-mcp.py").write_text(SERVER.read_text(encoding="utf-8"), encoding="utf-8")
     pidfile = tmp_path / "embedder.pid"
-    (scripts / "retrieve.py").write_text(                        # stands for retrieve.py running llama-embedding
-        "import subprocess, sys, time\n"
+    (scripts / "retrieve.py").write_text(
+        "import os, subprocess, sys, time\n"
         "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-        f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+        f"open({str(pidfile)!r} + '.new', 'w').write(str(p.pid))\n"
+        f"os.replace({str(pidfile)!r} + '.new', {str(pidfile)!r})\n"
         "time.sleep(60)\n", encoding="utf-8")
-    proc = subprocess.run([sys.executable, str(scripts / "vault-mcp.py")],
-                          input=json.dumps(call(1, "vault_search", query="walrus")) + "\n",
-                          capture_output=True, text=True, timeout=30,
-                          env=env_for(vault, tmp_path, WIKI_MCP_TIMEOUT="3"))
-    assert "did not answer" in text_of(json.loads(proc.stdout))
-    pid = int(pidfile.read_text())
-    for _ in range(50):                                          # gone once its new parent has reaped it
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+    return [sys.executable, str(scripts / "vault-mcp.py")], pidfile
+
+
+def assert_gone(pid):
+    for _ in range(50):
+        stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        if not stat or stat.startswith("Z"):          # a zombie has exited: its parent has not collected it
             return
         time.sleep(0.1)
     os.kill(pid, 9)
-    pytest.fail("the embedder outlived the timeout")
+    pytest.fail("the embedder outlived the server's call")
+
+
+def test_a_timeout_kills_what_the_script_started_too(vault, tmp_path):
+    command, pidfile = server_with_a_slow_search(tmp_path)
+    proc = subprocess.run(command, input=json.dumps(call(1, "vault_search", query="walrus")) + "\n",
+                          capture_output=True, text=True, timeout=30,
+                          env=env_for(vault, tmp_path, WIKI_MCP_TIMEOUT="3"))
+    assert "did not answer" in text_of(json.loads(proc.stdout))
+    assert_gone(int(pidfile.read_text()))
+
+
+def test_stopping_the_server_stops_the_search_in_progress(vault, tmp_path):
+    command, pidfile = server_with_a_slow_search(tmp_path)
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                          env=env_for(vault, tmp_path)) as server:
+        server.stdin.write(json.dumps(call(1, "vault_search", query="walrus")) + "\n")
+        server.stdin.flush()
+        for _ in range(100):
+            if pidfile.exists():
+                break
+            time.sleep(0.1)
+        server.terminate()
+        assert server.wait(timeout=10) == 128 + 15
+    assert_gone(int(pidfile.read_text()))
 
 
 def test_a_message_python_cannot_read_or_echo_does_not_end_the_session(vault, tmp_path):

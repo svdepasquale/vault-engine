@@ -297,11 +297,12 @@ def main():
         try:
             r = ask(prompt, args.model, args.max_tokens, args.reasoning)
         except urllib.error.HTTPError as e:
-            if e.code == 400 and k == 1:
+            detail = e.read(600).decode("utf-8", "replace").strip() if e.code == 400 else ""
+            if e.code == 400 and k == 1 and "exceed_context_size" not in detail:
                 # The request itself is refused — a reasoning level the model's template
                 # lacks, a model id the server does not have — and every pair would fail
                 # the same way: stop before an all-UNPARSED report replaces the last one.
-                detail = e.read(600).decode("utf-8", "replace").strip()
+                # A pair too long for the context is that pair's own refusal.
                 print(f"the server refused the request (HTTP 400): {detail}\nnothing written", file=sys.stderr)
                 return 2
             r = {"content": "", "finish": f"error: {e}", "secs": None}
