@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -29,10 +30,12 @@ tags: [test]
 
 def env_for(vault, tmp_path, **extra):
     env = {k: v for k, v in os.environ.items()
-           if k not in {"WIKI_EMBED_URL", "WIKI_MCP_TRACE", "WIKI_MCP_TIMEOUT"}}
-    # An empty model folder: retrieval answers in BM25 order, as on a machine
-    # with no embedder, whatever the machine running the suite has installed.
-    env.update({"WIKI_VAULT": str(vault), "WIKI_GGUF_DIR": str(tmp_path / "no-models")})
+           if k not in {"WIKI_MCP_TRACE", "WIKI_MCP_TIMEOUT"}}
+    # An empty model folder and a dead port for the HTTP backend: retrieval answers
+    # in BM25 order, as on a machine with no embedder, whatever the machine running
+    # the suite has installed or is serving.
+    env.update({"WIKI_VAULT": str(vault), "WIKI_GGUF_DIR": str(tmp_path / "no-models"),
+                "WIKI_EMBED_URL": "http://127.0.0.1:9"})
     env.update(extra)
     return env
 
@@ -200,6 +203,39 @@ def test_a_child_that_takes_too_long_is_a_tool_error_not_a_hang(vault, tmp_path)
     assert replies[1]["result"] == {}
 
 
+def test_a_timeout_kills_what_the_script_started_too(vault, tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "vault-mcp.py").write_text(SERVER.read_text(encoding="utf-8"), encoding="utf-8")
+    pidfile = tmp_path / "embedder.pid"
+    (scripts / "retrieve.py").write_text(                        # stands for retrieve.py running llama-embedding
+        "import subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+        "time.sleep(60)\n", encoding="utf-8")
+    proc = subprocess.run([sys.executable, str(scripts / "vault-mcp.py")],
+                          input=json.dumps(call(1, "vault_search", query="walrus")) + "\n",
+                          capture_output=True, text=True, timeout=30,
+                          env=env_for(vault, tmp_path, WIKI_MCP_TIMEOUT="3"))
+    assert "did not answer" in text_of(json.loads(proc.stdout))
+    pid = int(pidfile.read_text())
+    for _ in range(50):                                          # gone once its new parent has reaped it
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(pid, 9)
+    pytest.fail("the embedder outlived the timeout")
+
+
+def test_a_message_python_cannot_read_or_echo_does_not_end_the_session(vault, tmp_path):
+    replies = talk(vault, tmp_path, '{"jsonrpc": "2.0", "id": ' + "9" * 5000 + ', "method": "ping"}',
+                   '{"jsonrpc": "2.0", "id": "\\ud800", "method": "ping"}', request(2, "ping"))
+    assert replies[0]["error"]["code"] == -32700
+    assert replies[1]["result"] == {} and replies[2]["id"] == 2
+
+
 def test_read_returns_lines_with_where_to_continue(vault, tmp_path):
     replies = talk(vault, tmp_path, call(1, "vault_read", page="wiki/things/walrus.md", limit=3),
                    call(2, "vault_read", page="wiki/things/walrus.md", offset=37, limit=50),
@@ -259,6 +295,8 @@ def test_read_cuts_a_line_longer_than_one_answer_and_still_advances(vault, tmp_p
     assert text_of(replies[0]).startswith("wiki/things/long.md lines 1-1 of 3 (more: offset=2)")
     assert text_of(replies[1]).startswith("wiki/things/long.md lines 2-2 of 3 (more: offset=3)")
     assert len(text_of(replies[1])) < 25000
+    assert "is cut there" in text_of(replies[1]).splitlines()[0]
+    assert "is cut there" not in text_of(replies[0])
     assert text_of(replies[2]).endswith("last")
 
 
@@ -270,6 +308,13 @@ def test_catalog_lists_every_name_or_one_section_with_descriptions(vault, tmp_pa
     assert "walrus" in names and "otter" in names and "tusks" not in names
     assert "A large animal with tusks." in text_of(replies[1])
     assert replies[2]["result"]["isError"] is True and replies[3]["result"]["isError"] is True
+
+
+def test_catalog_takes_the_root_section_it_lists(vault, tmp_path):
+    (vault / "wiki" / "alone.md").write_text(PAGE.format(
+        name="alone", description="A page in no folder.", body="x"), encoding="utf-8")
+    replies = talk(vault, tmp_path, call(1, "vault_catalog", section="(root)"))
+    assert "A page in no folder." in text_of(replies[0])
 
 
 def test_the_trace_names_methods_and_the_client_never_the_arguments(vault, tmp_path):

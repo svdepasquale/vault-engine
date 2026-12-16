@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -134,22 +135,30 @@ def run_script(name, args, stdin_text=None):
     """Run a sibling script and return its stdout.
 
     The child never inherits this process's stdin or stdout: stdin carries the
-    client's next messages and stdout must hold protocol messages only.
+    client's next messages and stdout must hold protocol messages only. It leads
+    its own session, so that a timeout kills the embedder it started too
+    (recall.py's reason: llama-embedding outlives a killed retrieve.py).
     """
     cmd = [sys.executable, str(SCRIPTS_DIR / name), *args]
     try:
-        proc = subprocess.run(
-            cmd, input=stdin_text if stdin_text is not None else "",
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout_seconds())
-    except subprocess.TimeoutExpired:
-        raise ToolError(f"{name} did not answer in {timeout_seconds():g} s")
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", start_new_session=True)
     except OSError as e:
         raise ToolError(f"{name} could not start: {e}")
+    try:
+        out, err = proc.communicate(input=stdin_text or "", timeout=timeout_seconds())
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.communicate()
+        raise ToolError(f"{name} did not answer in {timeout_seconds():g} s")
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()[-MAX_ERROR_CHARS:]
+        detail = (err or out or "").strip()[-MAX_ERROR_CHARS:]
         raise ToolError(f"{name} exited {proc.returncode}: {detail}")
-    return proc.stdout
+    return out
 
 
 def as_int(arguments, key, default, low, high):
@@ -230,17 +239,20 @@ def tool_read(arguments):
         return f"{name} is empty"
     if offset > total:
         raise ToolError(f"{name} has {total} lines; `offset` {offset} is past the end")
-    taken, size = [], 0
+    taken, size, cut = [], 0, 0
     for line in lines[offset - 1:offset - 1 + limit]:
         if taken and size + len(line) + 1 > MAX_READ_CHARS:
             break
         # A single line longer than the cap is cut, so that a read always advances.
         taken.append(line[:MAX_READ_CHARS])
+        cut += len(line) > MAX_READ_CHARS
         size += len(taken[-1]) + 1
     last = offset + len(taken) - 1
     head = f"{name} lines {offset}-{last} of {total}"
     if last < total:
         head += f" (more: offset={last + 1})"
+    if cut:
+        head += f" (a line over {MAX_READ_CHARS} characters is cut there)"
     return head + "\n\n" + "\n".join(taken)
 
 
@@ -248,8 +260,9 @@ def tool_catalog(arguments):
     section = arguments.get("section")
     if section is None or section == "":
         return run_script("catalog.py", ["--names"]).strip()
-    if not isinstance(section, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", section) \
-            or ".." in section:
+    # "(root)": catalog.py's name for the pages directly under wiki/.
+    if not isinstance(section, str) or ".." in section \
+            or not re.fullmatch(r"\(root\)|[A-Za-z0-9_][A-Za-z0-9_./-]*", section):
         raise ToolError("`section` must be a folder name under wiki/")
     return run_script("catalog.py", [section]).strip()
 
@@ -345,7 +358,7 @@ def main():
             continue
         try:
             message = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):           # not JSON, a number or a nesting Python refuses
             reply = error(None, -32700, "Parse error")
         else:
             try:
@@ -355,9 +368,13 @@ def main():
                 reply = error(ident, -32603, f"Internal error: {type(e).__name__}")
         if reply is None:
             continue
+        # json.dumps escapes newlines, so a message is always one line.
         try:
-            # json.dumps escapes newlines, so a message is always one line.
-            stdout.write(json.dumps(reply, ensure_ascii=False).encode("utf-8") + b"\n")
+            wire = json.dumps(reply, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:                     # a lone surrogate echoed from the request
+            wire = json.dumps(reply).encode("ascii")
+        try:
+            stdout.write(wire + b"\n")
             stdout.flush()
         except (BrokenPipeError, OSError):
             return 0
