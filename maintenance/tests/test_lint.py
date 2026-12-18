@@ -324,6 +324,42 @@ def test_hub_lag_dates_a_page_by_git_and_reads_the_naming_page_first(lint_module
     assert f["newer_linkers"] == 3 and f["read_first"][-1] == "sources/a.md"
 
 
+def _two_hubs_linking_each_other(lint_module, tmp_path, monkeypatch):
+    monkeypatch.setattr(lint_module, "VAULT", tmp_path / "wiki")
+    git(tmp_path, "init", "-q")
+    for name, other in (("alpha", "beta"), ("beta", "alpha")):
+        commit(tmp_path, f"wiki/entities/{name}.md",
+               graph_page(name, fm="updated: 2026-01-01\nstatus: active\n") + f"[[{other}]]\n", "2026-01-01")
+    assert hub_findings(lint_module, monkeypatch) == []
+
+
+def test_hub_lag_a_bumped_updated_line_hands_no_hub_to_the_next_run(lint_module, tmp_path, monkeypatch):
+    # Alpha reviewed and found current: its `updated:` is bumped, its text is not.
+    _two_hubs_linking_each_other(lint_module, tmp_path, monkeypatch)
+    bumped = graph_page("alpha", fm="updated: 2026-02-27\nstatus: active\n") + "[[beta]]\n"
+    write(tmp_path / "wiki/entities/alpha.md", bumped)          # uncommitted: dated today
+    assert hub_findings(lint_module, monkeypatch) == []
+    commit(tmp_path, "wiki/entities/alpha.md", bumped, "2026-02-27")
+    assert hub_findings(lint_module, monkeypatch) == []
+
+
+@pytest.mark.parametrize("alpha", [
+    graph_page("alpha", fm="updated: 2026-02-27\nstatus: active\n") + "[[beta]]\nBeta moved to the new host.\n",
+    graph_page("alpha", fm="updated: 2026-02-27\nstatus: closed\n") + "[[beta]]\n",     # frontmatter, still a fact
+])
+def test_hub_lag_a_linking_page_with_a_new_fact_still_flags(lint_module, tmp_path, monkeypatch, alpha):
+    _two_hubs_linking_each_other(lint_module, tmp_path, monkeypatch)
+    commit(tmp_path, "wiki/entities/alpha.md", alpha, "2026-02-27")
+    assert [(f["path"], f["read_first"]) for f in hub_findings(lint_module, monkeypatch)] == [
+        ("entities/beta.md", ["entities/alpha.md"])]
+
+
+def test_hub_lag_a_linking_page_new_since_the_hub_counts(lint_module, tmp_path, monkeypatch):
+    _two_hubs_linking_each_other(lint_module, tmp_path, monkeypatch)
+    commit(tmp_path, "wiki/entities/gamma.md", graph_page("gamma", fm="updated: 2026-02-27\n") + "[[beta]]\n", "2026-02-27")
+    assert [f["read_first"] for f in hub_findings(lint_module, monkeypatch)] == [["entities/gamma.md"]]
+
+
 def test_hub_lag_treats_a_vault_inside_another_repository_as_without_git(lint_module, tmp_path, monkeypatch):
     # tmp_path is the repository; the vault root (tmp_path/vault) is not its top.
     monkeypatch.setattr(lint_module, "VAULT", tmp_path / "vault" / "wiki")

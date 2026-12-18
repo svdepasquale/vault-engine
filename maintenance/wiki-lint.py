@@ -14,7 +14,8 @@ Findings:
 - relation_missing_inverse: an edge between two entity/source pages whose
   inverse predicate is not declared on the target page
 - hub_lag [info]: a living entity page unchanged for 14+ days while a page
-  that links it changed after it; `read_first` lists the newer linking pages,
+  that links it changed after it (by more than its `updated:` line);
+  `read_first` lists the newer linking pages,
   those whose lines added since then name or link it first (full mode only:
   it reads git)
 
@@ -83,7 +84,11 @@ HOT_MAX_BYTES = 7168
 # those had fewer than three newer linking pages, so one is enough. A page's
 # date is its last commit, or its `updated:` when later, or today when it has
 # uncommitted changes; a hub reviewed and found current clears by a bump of
-# its `updated:`. Info only, and computed in full mode only: it reads git.
+# its `updated:`. A newer linking page counts only when something besides its
+# `updated:` line changed since the hub's date: a bump carries no fact, and
+# counted, each hub cleared that way handed every hub it links to the next
+# run. Its frontmatter still counts (a status flip is news). Info only, and
+# computed in full mode only: it reads git.
 HUB_DIRS = ("entities/",)
 HUB_QUIET_DAYS = 14
 HUB_MIN_NEWER = 1
@@ -139,14 +144,55 @@ def git_page_dates(root: Path, wiki_rel: str) -> tuple[dict[str, date], set[str]
             dirty.add(path[len(prefix):])
     return last, dirty
 
-def added_mentions(root: Path, wiki_rel: str, since: date, name: str, paths: list[str]) -> dict[str, int]:
-    """Per page, the lines it gained after `since` that name or link `name`:
-    one `git diff` from the last commit of that day to the working tree. Empty
-    when no commit is that old or git fails."""
+def base_commit(root: Path, since: date) -> str:
+    """The last commit of `since` or before it, "" when none is that old or git fails."""
     try:
-        base = _git(root, "rev-list", "-1", f"--before={since.isoformat()} 23:59:59", "HEAD").stdout.strip()
-        if not base:
-            return {}
+        return _git(root, "rev-list", "-1", f"--before={since.isoformat()} 23:59:59", "HEAD").stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+UPDATED_LINE = re.compile(r"^updated:.*\n?", re.MULTILINE)
+
+def without_updated(text: str) -> str:
+    """The page with its frontmatter's `updated:` line taken out."""
+    m = FRONTMATTER.match(text)
+    if not m:
+        return text
+    return UPDATED_LINE.sub("", text[:m.end()]) + text[m.end():]
+
+def moved_since(root: Path, wiki_rel: str, base: str, paths: list[str]) -> set[str] | None:
+    """The pages whose text differs from `base` by more than the `updated:`
+    line: one `git cat-file --batch` for their old text, the working tree for
+    the new. A page absent at `base` has moved. None when git fails."""
+    query = "".join(f"{base}:{wiki_rel}/{p}\n" for p in paths).encode()
+    try:
+        out = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"], input=query,
+                             capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    moved, buf = set(), out.stdout
+    for p in paths:
+        header, _, buf = buf.partition(b"\n")
+        if header.endswith(b" missing"):
+            moved.add(p)
+            continue
+        size = int(header.split()[2])
+        old, buf = buf[:size].decode("utf-8", "replace"), buf[size + 1:]
+        try:
+            new = (root / wiki_rel / p).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            moved.add(p)
+            continue
+        if without_updated(old) != without_updated(new):
+            moved.add(p)
+    return moved
+
+def added_mentions(root: Path, wiki_rel: str, base: str, name: str, paths: list[str]) -> dict[str, int]:
+    """Per page, the lines it gained after `base` that name or link `name`:
+    one `git diff` from that commit to the working tree. Empty when git fails."""
+    try:
         diff = _git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff", base, "--",
                     *(f"{wiki_rel}/{p}" for p in paths))
     except (OSError, subprocess.TimeoutExpired):
@@ -469,7 +515,14 @@ def main(brief: bool = False, only: set[str] | None = None):
                  and not HUB_LINKER_SKIP.match(rel_of(q))]
         if len(newer) < HUB_MIN_NEWER:
             continue
-        counts = added_mentions(root, wiki_rel, hd, slug(p), sorted(rel_of(q) for q in newer)) if git else {}
+        base = base_commit(root, hd) if git else ""
+        if base:
+            moved = moved_since(root, wiki_rel, base, sorted(rel_of(q) for q in newer))
+            if moved is not None:
+                newer = [q for q in newer if rel_of(q) in moved]
+                if len(newer) < HUB_MIN_NEWER:
+                    continue
+        counts = added_mentions(root, wiki_rel, base, slug(p), sorted(rel_of(q) for q in newer)) if base else {}
         newer.sort(key=lambda q: (-counts.get(rel_of(q), 0), -dates[q].toordinal(), rel_of(q)))
         findings.append({"type": "hub_lag", "path": rel, "last_change": hd.isoformat(),
                          "quiet_days": (TODAY - hd).days, "newer_linkers": len(newer),
