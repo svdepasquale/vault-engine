@@ -20,7 +20,6 @@ const idea = { title: 't', kind: 'fix', pages: [], idea: 'i', first_step: 'f', v
 const prompts = {}
 const agent = async (p, o) => {
   prompts[o.label] = p
-  if (!p.split("\n").includes("Call the advisor only if stuck after 2+ serious attempts")) process.exitCode = 1
   if (o.label === dead) throw new Error('budget exhausted')
   if (o.label.startsWith('bridge') || ['open-threads', 'recurring-failures', 'simplification', 'reuse'].includes(o.label))
     return { ideas: [idea] }

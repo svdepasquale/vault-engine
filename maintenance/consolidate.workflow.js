@@ -85,15 +85,13 @@ const REVISE_SCHEMA = {
   required: ['applied', 'rejected', 'final_drafts'],
 }
 
-const ADVISOR = 'Call the advisor only if stuck after 2+ serious attempts'
 const oldList = (u) => u.pages.map(p => `- ${p.old_file} (the base version of ${p.path}, ${p.kb} KB)`).join('\n')
 // The line count stays out of the prompts: the agent reports where it stopped.
 const WHOLE = 'A tool result is not always the whole thing: a shell result over about 30,000 characters comes back as "Output too large ... Full output saved to: <file>" with a 2 KB preview, and a Read of a long file as a "PARTIAL view" of its first lines. Read the rest before you use either: the saved file with Read; a long file with `allow_large: true`, or with `offset` from the next line.'
 const OLD_READ_ASK = 'old_read (for each page, its vault path and the number of the last line Read returned for its OLD file)'
 
 function draftPrompt(u) {
-  return `${ADVISOR}
-You consolidate pages of a personal knowledge vault. Vault: ${V} (a git repo; plain markdown under wiki/, English only). Today is ${DATE}.
+  return `You consolidate pages of a personal knowledge vault. Vault: ${V} (a git repo; plain markdown under wiki/, English only). Today is ${DATE}.
 
 STRICT WRITE RULE: do not modify, create or delete anything under ${V} — no edits, no commits, no index refresh. Write ONLY under ${OUT}/${u.id}/ (create the directory); the OLD files below are read-only.
 
@@ -121,8 +119,7 @@ Return the structured result: drafts (vault path, draft file, old and new byte s
 }
 
 function verifyPrompt(u, d) {
-  return `${ADVISOR}
-You are an independent, skeptical verifier of a wiki page rewrite. READ-ONLY: do not edit, create or delete any file anywhere.
+  return `You are an independent, skeptical verifier of a wiki page rewrite. READ-ONLY: do not edit, create or delete any file anywhere.
 
 Vault: ${V} (plain markdown, English). Convention (vault CLAUDE.md §Consolidate): a page keeps the current state, decisions with reasons, user decisions, rejected alternatives with their numbers, open items and live gotchas; session narrative leaves because git keeps every version.
 
@@ -143,8 +140,7 @@ Be strict and specific: for each finding give the page, the verbatim OLD quote (
 }
 
 function revisePrompt(u, d, v) {
-  return `${ADVISOR}
-You revise draft rewrites of vault pages after an independent verification. Write ONLY the draft files and the ledger listed below (all under ${OUT}/${u.id}/); do not touch ${V}.
+  return `You revise draft rewrites of vault pages after an independent verification. Write ONLY the draft files and the ledger listed below (all under ${OUT}/${u.id}/); do not touch ${V}.
 
 Drafts:
 ${d.drafts.map(x => `- ${x.draft_file} (for ${x.path})`).join('\n')}

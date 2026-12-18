@@ -36,8 +36,6 @@ const PENDING = (A.pending || []).map(l => '- ' + l).join('\n') || '(none)'
 
 const COMMON = `You are working on the user's personal knowledge vault at ${VAULT} (plain markdown in git; Claude's long-term memory for one person's homelab and tooling). Today is ${DATE}.
 
-Call the advisor only if stuck after 2+ serious attempts
-
 READ-ONLY. Do not Edit or Write any file, do not run any command that changes a file or git state, and do not run the model stages of the dream scripts. Other sessions may be writing to this repo. Read files with Read; search the vault with \`WIKI_VAULT=${VAULT} python3 ${ENGINE}/scripts/retrieve.py "<English query>" --top 3 --chunks --compact\` (its index may lag today's edits, so open the live page with Read before relying on a chunk). A tool result is not always the whole thing: a shell result over about 30,000 characters comes back as "Output too large ... Full output saved to: <file>" with a 2 KB preview, and a Read of a long file as a "PARTIAL view" of its first lines. Read the rest before you use either: the saved file with Read; a long file with \`allow_large: true\`, or with \`offset\` from the next line. Code repos you may read, read-only: ${REPOS}, and ${ENGINE} (the vault's own code).`
 
 const CLASSES = `A local-model pilot (recorded in the vault; its CLAUDE.md §Dream links the page) produced 29 ideas and every one died in review. The ways they died — check each one BEFORE you propose anything:

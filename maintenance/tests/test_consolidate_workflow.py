@@ -40,7 +40,6 @@ const fill = (s, label) => Object.fromEntries((s.required || []).map(k => {
 }))
 const agent = async (p, o) => {
   calls.push(o.label); prompts[o.label] = p
-  if (!p.split("\n").includes("Call the advisor only if stuck after 2+ serious attempts")) process.exitCode = 1
   return o.label === opts.dead ? null : fill(o.schema, o.label)
 }
 const pipeline = (items, ...stages) => Promise.all(items.map(async (it, i) => {
