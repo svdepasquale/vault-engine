@@ -250,7 +250,7 @@ def dump(pairs, top, out):
 
 
 def stamp():
-    """Date the learning round (`date -Iseconds` shape), at its end: every pair
+    """Date the maintenance round (`date -Iseconds` shape), at its end: every pair
     judged, every verdict applied or declined. A root with no wiki/ is a
     mistyped WIKI_VAULT: refused before anything is written there."""
     if not (VAULT_ROOT / "wiki").is_dir():
@@ -258,7 +258,7 @@ def stamp():
         return 4
     LEARNING_STAMP.parent.mkdir(exist_ok=True)
     LEARNING_STAMP.write_text(datetime.now().astimezone().isoformat(timespec="seconds") + "\n", encoding="utf-8")
-    print(f"learning round dated -> {LEARNING_STAMP}")
+    print(f"maintenance round dated -> {LEARNING_STAMP}")
     return 0
 
 
@@ -276,7 +276,7 @@ def main():
                     help="no model: write the top --pairs passage pairs and every page pair above "
                          "--min-cos that links neither way to PATH, for Claude to judge")
     ap.add_argument("--stamp", action="store_true",
-                    help="no pairs, no model: date the learning round in .vault-meta/last-learning, "
+                    help="no pairs, no model: date the maintenance round in .vault-meta/last-learning, "
                          "once every dumped pair is judged and its verdict applied or declined")
     ap.add_argument("--out", default=str(VAULT_ROOT / "wiki" / ".lint" / "semantic-proposals.md"))
     ap.add_argument("--json", default=None, help="raw results JSON path")

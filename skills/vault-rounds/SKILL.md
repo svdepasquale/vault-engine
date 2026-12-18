@@ -1,14 +1,14 @@
 ---
 name: vault-rounds
-description: "Run the knowledge vault's on-demand rounds — maintenance, the learning round, the dream — when the user asks for one: /vault-rounds [maintenance|learning|dream|all], or in words (\"run the learning round\"). Never unprompted: the SessionStart reminder only offers them."
-argument-hint: "[maintenance | learning | dream | all]"
+description: "Run the knowledge vault's on-demand rounds — maintenance (lint, clean-up, consolidation) and the dream — when the user asks for one: /vault-rounds [maintenance|dream|all], or in words (\"run the vault maintenance\", \"run the learning round\"). Never unprompted: the SessionStart reminder only offers them."
+argument-hint: "[maintenance | dream | all]"
 ---
 
 # /vault-rounds — the vault's rounds, by name
 
-The rounds stay on demand. This skill is how the user asks for one, on whichever machine holds the session; it is not a timer's entry point (a learning round is Claude's judging, which only a session does). Vault: `${WIKI_VAULT:-$HOME/projects/knowledge-vault}`. Engine: `$HOME/projects/vault-engine`. Resolve both to absolute paths on this machine.
+Two rounds. **Maintenance** is convergent: it checks, cleans and consolidates what is there. **The dream** is divergent: it proposes what is not. They stay on demand. This skill is how the user asks for one, on whichever machine holds the session; it is not a timer's entry point (both are Claude's judging, which only a session does). Vault: `${WIKI_VAULT:-$HOME/projects/knowledge-vault}`. Engine: `$HOME/projects/vault-engine`. Resolve both to absolute paths on this machine.
 
-Argument: `maintenance`, `learning`, `dream`, or `all` (the three, in that order). The dream runs only when named, as `dream` or `all`. With no argument, decide what is due after step 3's sync, from the vault's own markers, not from the SessionStart section, which is read before the sync. The markers are `.vault-meta/last-maintenance` (due at 21 days), `.vault-meta/last-learning` (30) and the newest `date` in `maintenance/dream-ledger.jsonl` (30). Run the due maintenance and learning, and name the dream if it is due. If nothing is due, say so and ask which one.
+Argument: `maintenance`, `dream`, or `all` (both, maintenance first: the dream reads cleaner pages). `learning`, a round of its own until 2026-12-19, now means maintenance. The dream runs only when named, as `dream` or `all`. With no argument, decide what is due after step 3's sync, from the vault's own markers, not from the SessionStart section, which is read before the sync: `.vault-meta/last-learning`, the stamp of maintenance's end (due at 30 days; the name predates the merge), and the newest `date` in `maintenance/dream-ledger.jsonl` (30). `.vault-meta/last-maintenance` dates the lint script alone. Run maintenance if it is due, and name the dream if it is. If nothing is due, say so and ask which one.
 
 ## Before any round
 
@@ -18,25 +18,31 @@ Argument: `maintenance`, `learning`, `dream`, or `all` (the three, in that order
 
 ## maintenance
 
-`bash <engine>/maintenance/wiki-maintenance.sh`: no model, a safe frontmatter autofix, the full lint into `wiki/.lint/report.json`, the run date. Then read the report in the session: the age and size findings, and `hub_lag`, whose pages the learning round reads.
+Asking for it is the user's go for its three parts. The procedures page has the details; in short:
 
-## learning
+**Check**
+1. Save the retrieval baseline for the light check (vault `CLAUDE.md` §Acceptance gate, content passes), before any edit.
+2. `bash <engine>/maintenance/wiki-maintenance.sh`: no model, a safe frontmatter autofix, the full lint into `wiki/.lint/report.json`.
+3. `semantic-scan.py --dump <scratchpad>/learn.md` (no model): the strongest cross-page passage pairs and the page pairs that link neither way.
 
-The procedures page has the steps; in short:
-1. `semantic-scan.py --dump` (no model). It does not date the round: a round left after the dump stays due.
-2. Claude judges each pair against the live pages. A read-only subagent for the 30 pairs is the usual shape.
-3. Re-check every proposal at its source before applying it.
-4. Apply the verified fixes and links: typed relations on both pages, one commit per page. A fact that replaces another is replaced on every living page that states it.
-5. Read the `hub_lag` pages from a fresh full lint: `python3 <engine>/maintenance/wiki-lint.py > <scratchpad>/lint.json`, unless maintenance ran in this session. `wiki/.lint/report.json` belongs to one clone and can be weeks old.
-6. Run `wiki-lint.py`, refresh the index, and run the light check for content passes (vault `CLAUDE.md` §Acceptance gate).
-7. Once every pair is judged and its verdict applied or declined, date the round: `semantic-scan.py --stamp`.
+**Clean up**
+4. Read-only subagents, in parallel, return proposals with the exact text to replace and the evidence: one judges the dump's pairs against the live pages, the others read the report's `hub_lag` pages (about a dozen each) against their `read_first` pages. Ask them for the old fact's other copies, and for open threads and dates that have passed.
+5. Re-check every proposal at its source before applying it. Then apply: typed relations on both pages, one commit per page. A fact that replaces another is replaced on every living page that states it. A quiet page with nothing to change gets its `updated:` bumped, which clears it.
+6. The report's `stale` pages: close, fix or archive (`index: false`) each.
 
-Every write happens in this session, where the user sees it.
+**Consolidate**
+7. The pages `python3 <engine>/maintenance/consolidation-due.py` names, at most three a round, the largest first, after step 5 has corrected their facts. Draft and ledger in the scratchpad; over ~30 KB one read-only verifier compares old (given as a file), new and ledger; apply only if the live page is still the base version.
+
+**Close**
+8. `wiki-lint.py`, index refresh, the light check's two comparisons.
+9. Once every pair is judged and every verdict applied or declined, and the due pages are consolidated or named as left: `semantic-scan.py --stamp`. A round left half-way stays due. Commit the two markers by name.
+
+Every write happens in this session, where the user sees it. New ideas go to the dream, questions only the user can answer into the final message.
 
 ## dream
 
 Invoking `/vault-rounds dream` (or `all`) is the user's explicit go for the multi-agent run.
-1. Seeds: `dream.py --dry` (no model) gives the pairs.
+1. Seeds: `dream.py --dry` (no model) gives the pairs. Read them before passing them on: a pair of archived or near-identical pages yields nothing.
 2. Run `Workflow({scriptPath: "<engine>/maintenance/dream-claude.workflow.js", args: {...}})`, with `vault` and `engine` as this machine's absolute paths and the other args as the procedures page gives them.
 3. Review gate. Claude first checks every survivor's premises on the live pages. Then the user gets one message: the endorsed ideas, one line each, and the discarded ones with their reasons.
 4. Every verdict, Claude's and the user's, is a line in the dream ledger. File only what the user approves, on the page it concerns.

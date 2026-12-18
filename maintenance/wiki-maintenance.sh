@@ -170,12 +170,11 @@ SHA=$(jq -r '.vault_sha' "$REPORT")
 BY_TYPE=$(jq -r '[.findings[].type] | group_by(.) | map("\(.[0]) \(length)") | join(", ")' "$REPORT")
 echo "findings=$COUNT vault_sha=$SHA${BY_TYPE:+ ($BY_TYPE)}"
 
-# Completion marker for the staleness tripwire in the caller's SessionStart
-# hook. It goes right after the lint produced a report, so that a clean run
-# writes it too: a well-maintained vault must not be nagged every 21 days.
-# The marker is tracked (.vault-meta/, not the ignored .lint/), so a run on
-# one clone of the vault dates the round on every clone once it is committed.
-# Until 2026-11-11 it was .lint/.last-run, which the tripwire still reads.
+# The date of this lint run, right after the report, so that a clean run writes
+# it too. Tracked (.vault-meta/, not the ignored .lint/), so every clone sees it
+# once it is committed. It does not date the maintenance round, whose first step
+# this script is since 2026-12-19: that is semantic-scan.py --stamp, at the
+# round's end, the date the caller's SessionStart hook reads.
 STEP="recording completion"
 mkdir -p "$VAULT_ROOT/.vault-meta"
 date -Iseconds > "$VAULT_ROOT/.vault-meta/last-maintenance"
