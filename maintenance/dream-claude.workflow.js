@@ -4,7 +4,11 @@
 //   Workflow({scriptPath: "<engine>/maintenance/dream-claude.workflow.js",
 //             args: {vault: "<vault>", engine: "<engine>", repos: [...], date: "YYYY-MM-DD",
 //                    ledger: [...titles + reasons], pending: [...],
-//                    maxCandidates: 8, pairs: [...] /* optional; default: dream.py --dry */}})
+//                    maxCandidates: 8, pairs: [...] /* optional; default: dream.py --dry */,
+//                    host: "which machine this is and what it cannot check", since: "YYYY-MM-DD" /* last dream */,
+//                    failurePages: "pages to read beside *-gotchas.md",
+//                    extraModes: [{label, mode}] /* generators for areas the five below do not read */}})
+// The last four name machines and pages, which stay in the vault, not in this public file.
 // Every agent is read-only; Claude alone writes the ledger and files only what
 // the user approves. First run, numbers and review: in the vault (its CLAUDE.md §Dream).
 // Resume note: the cache replays the longest unchanged prefix of agent() calls in
@@ -31,10 +35,13 @@ const REPOS = (A.repos || []).join(', ') || 'the code repositories the vault pag
 const DATE = A.date || 'unknown'
 const MAX = A.maxCandidates || 8
 const PAIRS_PER_AGENT = A.pairsPerAgent || 4
+const HOST = A.host ? ` ${A.host}` : ''
+const SINCE = A.since || '60 days ago'  // how far back the novelty gate searches the vault's log
+const FAILURE_PAGES = A.failurePages ? `, and ${A.failurePages}` : ''
 const LEDGER = (A.ledger || []).map(l => '- ' + l).join('\n') || '(read maintenance/dream-ledger.jsonl)'
 const PENDING = (A.pending || []).map(l => '- ' + l).join('\n') || '(none)'
 
-const COMMON = `You are working on the user's personal knowledge vault at ${VAULT} (plain markdown in git; Claude's long-term memory for one person's homelab and tooling). Today is ${DATE}.
+const COMMON = `You are working on the user's personal knowledge vault at ${VAULT} (plain markdown in git; Claude's long-term memory for one person's homelab and tooling). Today is ${DATE}.${HOST}
 
 READ-ONLY. Do not Edit or Write any file, do not run any command that changes a file or git state, and do not run the model stages of the dream scripts. Other sessions may be writing to this repo. Read files with Read; search the vault with \`WIKI_VAULT=${VAULT} python3 ${ENGINE}/scripts/retrieve.py "<English query>" --top 3 --chunks --compact\` (its index may lag today's edits, so open the live page with Read before relying on a chunk). A tool result is not always the whole thing: a shell result over about 30,000 characters comes back as "Output too large ... Full output saved to: <file>" with a 2 KB preview, and a Read of a long file as a "PARTIAL view" of its first lines. Read the rest before you use either: the saved file with Read; a long file with \`allow_large: true\`, or with \`offset\` from the next line. Code repos you may read, read-only: ${REPOS}, and ${ENGINE} (the vault's own code).`
 
@@ -110,10 +117,13 @@ const generators = chunk(pairs, PAIRS_PER_AGENT).map((group, gi) => ({
   prompt: `${COMMON}\n\n${CLASSES}\n\nMODE: bridges. For each page pair below, read BOTH pages in full with Read, and any third page you need (retrieve.py, Read, repos). Look for an idea that exists only because the two pages meet: something neither page says, which follows from a fact on one meeting a fact on the other. Most pairs have no such idea — skip them. Pairs:\n${group.map(p => `- ${p.page_a} x ${p.page_b}`).join('\n')}\n\n${OUTPUT_RULES}`,
 })).concat([
   { label: 'open-threads', prompt: `${COMMON}\n\n${CLASSES}\n\nMODE: open threads. Read ${VAULT}/wiki/hot.md §Open threads and the pages each thread links. For each thread ask what it LACKS — a missing step, a cheaper path, a test that would settle a pending decision, an item that can already be closed — never the pending action restated.\n\n${OUTPUT_RULES}` },
-  { label: 'recurring-failures', prompt: `${COMMON}\n\n${CLASSES}\n\nMODE: recurring failures. Read every wiki/entities/*-gotchas.md page. Find a failure CLASS that has struck at least twice and is not yet closed, and propose the change that removes the class, not another check for it. Banned by the user's rules (the profile pages under wiki/meta/profile/): generic monitoring or alerting, nag-style reminders (only expiry-driven rotations get dated reminders), unmeasured caveats and hardening that needs recurring manual upkeep.\n\n${OUTPUT_RULES}` },
+  { label: 'recurring-failures', prompt: `${COMMON}\n\n${CLASSES}\n\nMODE: recurring failures. Read every wiki/entities/*-gotchas.md page${FAILURE_PAGES}. Find a failure CLASS that has struck at least twice and is not yet closed, and propose the change that removes the class, not another check for it. Banned by the user's rules (the profile pages under wiki/meta/profile/): generic monitoring or alerting, nag-style reminders (only expiry-driven rotations get dated reminders), unmeasured caveats and hardening that needs recurring manual upkeep.\n\n${OUTPUT_RULES}` },
   { label: 'simplification', prompt: `${COMMON}\n\n${CLASSES}\n\nMODE: simplification. Run \`WIKI_VAULT="${VAULT}" python3 "${ENGINE}/scripts/catalog.py" entities\`, then the same command for \`sources\` and for \`runbooks\` (every page with its one-line description; one call per section, so that each result arrives whole), and read wiki/hot.md, then any page or repo you need. Find something that can be removed, merged or retired — a service, agent, script, config, page, tool, duplicate path — with nothing lost. The user's recorded taste runs this way — the vault records its past simplifications (hot.md, the dated meta pages): fewer resident services, on-demand jobs instead of always-on timers, tools retired rather than kept alongside their replacements. Read as widely as you need.\n\n${OUTPUT_RULES}` },
   { label: 'reuse', prompt: `${COMMON}\n\n${CLASSES}\n\nMODE: reuse across machines. The estate: read ${VAULT}/maintenance/dream-context.md and hot.md §Topology. Find a need or open item on one of them that something ALREADY present elsewhere can serve, with no new component. Read entity pages, hot.md and repos as widely as you need.\n\n${OUTPUT_RULES}` },
-])
+]).concat((A.extraModes || []).map(m => ({
+  label: m.label,
+  prompt: `${COMMON}\n\n${CLASSES}\n\nMODE: ${m.mode}\n\n${OUTPUT_RULES}`,
+})))
 
 phase('Generate')
 const gen = await parallel(generators.map(g => () =>
@@ -175,7 +185,7 @@ const show = c => JSON.stringify(c.idea, null, 1)
 const gates = [
   { key: 'premises', prompt: c => `${COMMON}\n\nGATE 1 of 3 — PREMISES. You are a skeptic; default to refuting. Re-derive every premise of the idea below from the LIVE files: the generator's quotes are claims, not evidence. For each premise open the file with Read and check the text exists, is current (not struck through, not "until <date>", not marked superseded/closed/removed/void, not contradicted by a later dated line on that or another page — use retrieve.py on the topic) and says what the idea needs. For claims about code or config, read the repo. Then check the mechanism: would the first step and the idea actually work, in the order the real flow runs? Uncertain -> pass=false. Every refutation cites path + verbatim quote.\n\nIDEA:\n${show(c)}` },
   { key: 'value', prompt: c => `${COMMON}\n\nGATE 2 of 3 — VALUE. You are a skeptic; default to refuting. Judge the idea for THIS user: one person, a hobby homelab, careful with both money and attention. Their rules (the profile pages under wiki/meta/profile/; read them if unsure): no enterprise patterns for a hobby setup; no unmeasured caveats and no hardening whose price is recurring manual upkeep with silent degradation if forgotten; CI/bots/linters only for repos with something to manage; only expiry-driven rotations get dated reminders. Pass only if the benefit is concrete for this person, the setup is small, upkeep is near zero and nothing degrades silently. Say what it saves or prevents, measured where the vault has a number. Uncertain -> pass=false. Cite path + quote.\n\nIDEA:\n${show(c)}` },
-  { key: 'novelty', prompt: c => `${COMMON}\n\n${CLASSES}\n\nGATE 3 of 3 — NOVELTY AND DECISIONS. You are a skeptic; default to refuting. Is this idea already done, already planned, already rejected or declined, contrary to a recorded decision or standing rule (~/.claude/CLAUDE.md §Standing rules and wiki/meta/profile/feedback-*.md), already offered by Claude, or a variant of a judged or pending idea listed above? Search with retrieve.py (several English queries) and Read the hits, check ${VAULT}/maintenance/dream-ledger.jsonl, \`git -C ${VAULT} log --oneline -150\` and \`git -C ${VAULT} log --oneline --skip=150 -150\` for related work (two calls, so that each result arrives whole), and the code repos. Uncertain -> pass=false. Cite path + quote.\n\nIDEA:\n${show(c)}` },
+  { key: 'novelty', prompt: c => `${COMMON}\n\n${CLASSES}\n\nGATE 3 of 3 — NOVELTY AND DECISIONS. You are a skeptic; default to refuting. Is this idea already done, already planned, already rejected or declined, contrary to a recorded decision or standing rule (~/.claude/CLAUDE.md §Standing rules and wiki/meta/profile/feedback-*.md), already offered by Claude, or a variant of a judged or pending idea listed above? Search with retrieve.py (several English queries) and Read the hits, check ${VAULT}/maintenance/dream-ledger.jsonl, the vault's log for related work (\`git -C ${VAULT} log --since='${SINCE}' --format='%h %ad %s' --date=short | grep -i -E '<the idea's nouns, joined by |>' | head -100\`: the whole log would arrive as a preview), and the code repos. Uncertain -> pass=false. Cite path + quote.\n\nIDEA:\n${show(c)}` },
 ]
 
 phase('Verify')

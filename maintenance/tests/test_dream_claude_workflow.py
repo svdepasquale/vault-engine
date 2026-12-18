@@ -47,8 +47,8 @@ ARGS = {"vault": "/v", "engine": "/e",
         "pairs": [{"page_a": "wiki/a.md", "page_b": "wiki/b.md"}]}
 
 
-def run(dead, refute="0"):
-    r = subprocess.run([NODE, "-e", HARNESS, str(SCRIPT), json.dumps(ARGS), dead, refute],
+def run(dead, refute="0", **extra):
+    r = subprocess.run([NODE, "-e", HARNESS, str(SCRIPT), json.dumps({**ARGS, **extra}), dead, refute],
                        capture_output=True, text=True, check=False)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
@@ -84,5 +84,26 @@ def test_shell_reads_stay_under_the_size_that_arrives_as_a_preview():
     assert 'WIKI_VAULT="/v" python3 "/e/scripts/catalog.py" entities`' in simplification
     assert "catalog.py entities sources runbooks" not in simplification
     novelty = prompts["novelty:c1"]
-    assert "log --oneline -150`" in novelty and "log --oneline --skip=150 -150`" in novelty
-    assert "-300" not in novelty
+    assert "log --since='60 days ago'" in novelty and "| grep -i -E" in novelty
+    assert "log --oneline" not in novelty
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_host_since_failure_pages_and_extra_modes_reach_the_prompts():
+    prompts = run("none", host="You run on box-a; box-b cannot be checked.", since="2026-01-02",
+                  failurePages="wiki/entities/box-a.md",
+                  extraModes=[{"label": "area", "mode": "area. Read wiki/entities/x.md."}])["prompts"]
+    assert all("You run on box-a; box-b cannot be checked." in p for p in prompts.values())
+    assert "*-gotchas.md page, and wiki/entities/box-a.md. Find" in prompts["recurring-failures"]
+    assert "log --since='2026-01-02'" in prompts["novelty:c1"]
+    area = prompts["area"]
+    assert "MODE: area. Read wiki/entities/x.md." in area
+    assert "Ideas already judged" in area and "Return at most 3 ideas" in area
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_without_the_optional_args_the_prompts_carry_no_gap():
+    prompts = run("none")["prompts"]
+    assert "area" not in prompts
+    assert "*-gotchas.md page. Find" in prompts["recurring-failures"]
+    assert not any("undefined" in p for p in prompts.values())
