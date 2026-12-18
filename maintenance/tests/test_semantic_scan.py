@@ -172,3 +172,14 @@ def test_a_judge_that_dies_after_the_first_pair_is_counted(tmp_path, monkeypatch
     printed = capsys.readouterr().out
     summary = json.loads(printed[printed.index("\n{") + 1:])     # the JSON after the per-pair lines
     assert summary["errors"] == 2
+
+
+def test_stamp_refuses_to_ride_along_with_a_dump(tmp_path, monkeypatch):
+    import pytest
+    (tmp_path / "wiki").mkdir()
+    scan = load(monkeypatch, tmp_path)
+    monkeypatch.setattr("sys.argv", ["semantic-scan.py", "--stamp", "--dump", str(tmp_path / "learn.md")])
+    with pytest.raises(SystemExit) as e:
+        scan.main()
+    assert e.value.code == 2
+    assert not (tmp_path / ".vault-meta" / "last-learning").exists()

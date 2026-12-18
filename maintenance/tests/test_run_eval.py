@@ -143,7 +143,7 @@ def test_compare_against_the_file_this_run_saves(tmp_path):
     assert (tmp_path / "ran").exists()          # the run went ahead and re-saved it
     assert "CHANGED vs same.json" in out.stdout
     assert "0 of 1 queries" in out.stdout
-    assert "better 0, worse 0 at R@1 (sign test p = 1.00)" in out.stdout
+    assert "better 0, worse 0 at R@1 (sign test p = 1.000)" in out.stdout
 
 
 def test_a_failed_retrieve_counts_in_every_metric_and_fails_the_run(tmp_path):
@@ -193,5 +193,14 @@ def test_compare_tallies_the_moves_at_each_cut_with_a_sign_test(tmp_path):
                          capture_output=True, text=True, check=True).stdout
     assert "10 of 10 queries" in out
     # 2 * (C(10,0) + ... + C(10,4)) / 2**10 = 772 / 1024
-    assert ("better 4, worse 6 at R@1 (sign test p = 0.75); "
-            "better 0, worse 0 at R@3 (sign test p = 1.00)") in out
+    assert ("better 4, worse 6 at R@1 (sign test p = 0.754); "
+            "better 0, worse 0 at R@3 (sign test p = 1.000)") in out
+
+
+def test_sign_test_keeps_three_decimals_near_the_usual_cut():
+    # run-eval.py runs on import, so the function is taken from its source.
+    src = RUN_EVAL.read_text(encoding="utf-8")
+    ns = {}
+    exec(src[src.index("def sign_test"):src.index("\n\n\ndef ku_labels")], {"math": __import__("math")}, ns)
+    assert f"{ns['sign_test'](13, 4):.3f}" == "0.049"      # two decimals would print 0.05
+    assert ns["sign_test"](0, 0) == 1.0

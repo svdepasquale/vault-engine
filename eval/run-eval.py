@@ -394,7 +394,7 @@ if prev is not None:
             return rank is not None and rank <= cut
         better = sum(1 for b, a in both if hit(a) and not hit(b))
         worse = sum(1 for b, a in both if hit(b) and not hit(a))
-        tally.append(f"better {better}, worse {worse} at R@{cut} (sign test p = {sign_test(better, worse):.2f})")
+        tally.append(f"better {better}, worse {worse} at R@{cut} (sign test p = {sign_test(better, worse):.3f})")
     print("  " + "; ".join(tally))
     now = {r["q"] for r in rows}
     for q in sorted(set(before) - now):

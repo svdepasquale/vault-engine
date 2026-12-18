@@ -283,6 +283,8 @@ def main():
     args = ap.parse_args()
 
     if args.stamp:
+        if args.dump or args.dry:
+            ap.error("--stamp dates a finished round: run it alone, after the judging")
         return stamp()
     pairs = load_pairs(10 ** 6 if args.dump else args.pairs, args.min_cos)
     if not pairs:
