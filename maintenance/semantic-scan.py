@@ -19,10 +19,13 @@ stages, run by hand now and then:
 
 Output: a proposals markdown file for Claude to verify and apply by hand; the
 model never edits a page. Nothing is written into wiki/ outside its untracked
-.lint/. --dump also stamps the vault's tracked .vault-meta/last-learning: a
-dump starts a round of Claude's judging, and the caller's SessionStart hook
-reminds when that date gets old (the round is on demand, never on a timer);
-tracked, the date reaches every clone of the vault once it is committed. The judge's URL passes
+.lint/. --stamp (no pairs, no model) writes the vault's tracked
+.vault-meta/last-learning once a round's pairs are all judged, their verdicts
+applied or declined: the caller's SessionStart hook reminds when that date gets
+old (the round is on demand, never on a timer), and tracked, the date reaches
+every clone of the vault once it is committed. --dump stamped it until
+2026-12-18, so a round abandoned after the dump read as done for 30 days with
+no pair judged. The judge's URL passes
 scripts/endpoint-guard.py first: this machine, the LAN or the tailnet, never a
 public address unless WIKI_ALLOW_PUBLIC_ENDPOINTS=1.
 """
@@ -242,10 +245,20 @@ def dump(pairs, top, out):
                   f"### B `{db['_id']}`", "", db.get("raw_text", "").strip(), ""]
     lines += [f"## Page pairs linking neither way ({len(unlinked)} of {len(pairs)})", ""] + unlinked
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    # The round's only scripted step, so its date is the round's (`date -Iseconds` shape).
-    LEARNING_STAMP.parent.mkdir(parents=True, exist_ok=True)
-    LEARNING_STAMP.write_text(datetime.now().astimezone().isoformat(timespec="seconds") + "\n", encoding="utf-8")
     print(f"{min(top, len(pairs))} passage pairs, {len(unlinked)} unlinked page pairs -> {out}")
+    return 0
+
+
+def stamp():
+    """Date the learning round (`date -Iseconds` shape), at its end: every pair
+    judged, every verdict applied or declined. A root with no wiki/ is a
+    mistyped WIKI_VAULT: refused before anything is written there."""
+    if not (VAULT_ROOT / "wiki").is_dir():
+        print(f"no wiki/ under {VAULT_ROOT}: check WIKI_VAULT; nothing written", file=sys.stderr)
+        return 4
+    LEARNING_STAMP.parent.mkdir(exist_ok=True)
+    LEARNING_STAMP.write_text(datetime.now().astimezone().isoformat(timespec="seconds") + "\n", encoding="utf-8")
+    print(f"learning round dated -> {LEARNING_STAMP}")
     return 0
 
 
@@ -262,10 +275,15 @@ def main():
     ap.add_argument("--dump", metavar="PATH",
                     help="no model: write the top --pairs passage pairs and every page pair above "
                          "--min-cos that links neither way to PATH, for Claude to judge")
+    ap.add_argument("--stamp", action="store_true",
+                    help="no pairs, no model: date the learning round in .vault-meta/last-learning, "
+                         "once every dumped pair is judged and its verdict applied or declined")
     ap.add_argument("--out", default=str(VAULT_ROOT / "wiki" / ".lint" / "semantic-proposals.md"))
     ap.add_argument("--json", default=None, help="raw results JSON path")
     args = ap.parse_args()
 
+    if args.stamp:
+        return stamp()
     pairs = load_pairs(10 ** 6 if args.dump else args.pairs, args.min_cos)
     if not pairs:
         print(f"no candidate pairs: no cached vectors under {QKEY!r}? run "
@@ -341,8 +359,12 @@ def main():
     # links the other (body or frontmatter). Pilot 1: the model talked itself
     # out of an explicit missing link it had been told about.
     links = [r for r in results if not r["linked"]]
+    # A judge that dies after the first pair leaves its pairs UNPARSED: counted
+    # apart, so such a run does not read as a clean one.
+    errors = sum(1 for r in results if str(r.get("finish", "")).startswith("error:"))
     lines = [f"# Semantic scan proposals ({time.strftime('%Y-%m-%d')}, {args.model}, "
-             f"{len(keep)} of {len(results)} pairs)", "",
+             f"{len(keep)} of {len(results)} pairs" + (f", {errors} unanswered: the judge failed" if errors else "")
+             + ")", "",
              "Local-model proposals — verify each against both pages before applying. "
              "Quotes were checked verbatim; judgments were not.", ""]
     for r in keep:
@@ -365,7 +387,7 @@ def main():
         rel = (r["verdict"] or {}).get("relation")
         rel = rel if isinstance(rel, str) else "UNPARSED"
         rels[rel] = rels.get(rel, 0) + 1
-    print(json.dumps({"pairs": len(results), "relations": rels, "kept": len(keep),
+    print(json.dumps({"pairs": len(results), "errors": errors, "relations": rels, "kept": len(keep),
                       "missing_links": len(links),
                       "fabricated_quotes": sum(1 for r in results if r["quotes_verbatim"] is False),
                       "secs_total": round(sum(secs), 1),

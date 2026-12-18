@@ -35,6 +35,7 @@ COMMANDS = {
     # These two write under wiki/.lint/ only after their pairs, which need the embed cache.
     "semantic-scan --dry": ([sys.executable, str(ENGINE / "maintenance" / "semantic-scan.py"), "--dry"], 2, False),
     "dream --dry": ([sys.executable, str(ENGINE / "maintenance" / "dream.py"), "--dry"], 2, False),
+    "semantic-scan --stamp": ([sys.executable, str(ENGINE / "maintenance" / "semantic-scan.py"), "--stamp"], 4, True),
 }
 
 

@@ -1,4 +1,4 @@
-"""Pytest suite for semantic-scan.py — --dump's output and its date stamp, and
+"""Pytest suite for semantic-scan.py — --dump's output, the round's date stamp, and
 how a passage is joined to its neighbouring chunks. Pair selection reads the
 vault's embed cache and the judge is a model call; neither is exercised here.
 
@@ -24,7 +24,7 @@ def page(vault, name, updated, body):
     (vault / "wiki" / f"{name}.md").write_text(f"---\nupdated: {updated}\n---\n{body}\n", encoding="utf-8")
 
 
-def test_dump_writes_the_pairs_and_stamps_the_round(tmp_path, monkeypatch):
+def test_dump_writes_the_pairs_and_leaves_the_round_undated(tmp_path, monkeypatch):
     (tmp_path / "wiki").mkdir()
     page(tmp_path, "alpha", "2026-01-02", "The port is 8080, see [[beta]].")
     page(tmp_path, "beta", "2026-01-03", "The port is 9090.")
@@ -42,9 +42,19 @@ def test_dump_writes_the_pairs_and_stamps_the_round(tmp_path, monkeypatch):
     assert "## 1. cos 0.910 — wiki/alpha.md (updated 2026-01-02, links B: yes)" in text
     assert "## 2." not in text   # past the top --pairs a pair is only listed, and only if unlinked
     assert "- 0.750  wiki/beta.md  <>  wiki/gamma.md  [c-2:1 | c-3:0]" in text
+    # The round is dated at its end (--stamp), not when its pairs are written out.
+    assert not (tmp_path / ".vault-meta" / "last-learning").exists()
+    assert not (tmp_path / "wiki" / ".lint" / ".last-learning").exists()   # the old untracked stamp
+
+
+def test_stamp_dates_the_round_without_reading_any_pair(tmp_path, monkeypatch):
+    (tmp_path / "wiki").mkdir()
+    scan = load(monkeypatch, tmp_path)
+    monkeypatch.setattr(scan, "load_pairs", lambda *a: (_ for _ in ()).throw(AssertionError("pairs read")))
+    monkeypatch.setattr("sys.argv", ["semantic-scan.py", "--stamp"])
+    assert scan.main() == 0
     stamp = (tmp_path / ".vault-meta" / "last-learning").read_text(encoding="utf-8")
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d\n", stamp)
-    assert not (tmp_path / "wiki" / ".lint" / ".last-learning").exists()   # the old untracked stamp
 
 
 def chunks(folder, texts):
@@ -133,3 +143,32 @@ def test_a_scan_with_no_server_listening_keeps_the_last_report(tmp_path, monkeyp
     assert code == 2
     assert report == "the last round's report\n"
     assert "Connection refused" in capsys.readouterr().err
+
+
+def test_a_judge_that_dies_after_the_first_pair_is_counted(tmp_path, monkeypatch, capsys):
+    import urllib.error
+    (tmp_path / "wiki").mkdir()
+    page(tmp_path, "alpha", "2026-01-02", "The port is 8080.")
+    page(tmp_path, "beta", "2026-01-03", "The port is 9090.")
+    monkeypatch.setenv("WIKI_SCAN_URL", "http://127.0.0.1:8080")
+    scan = load(monkeypatch, tmp_path)
+    pair = (0.91, "wiki/alpha.md", {"_id": "c-1:0", "raw_text": "The port is 8080"},
+            "wiki/beta.md", {"_id": "c-2:0", "raw_text": "The port is 9090"})
+    monkeypatch.setattr(scan, "load_pairs", lambda n, min_cos: [pair, pair, pair])
+    monkeypatch.setattr(scan, "with_neighbours", lambda d: d["raw_text"])
+    calls = []
+
+    def dies(prompt, model, max_tokens, reasoning):
+        calls.append(1)
+        if len(calls) > 1:
+            raise urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+        return {"content": '{"relation": "none"}', "finish": "stop", "secs": 1.0}
+
+    monkeypatch.setattr(scan, "ask", dies)
+    out = tmp_path / "proposals.md"
+    monkeypatch.setattr("sys.argv", ["semantic-scan.py", "--pairs", "3", "--out", str(out)])
+    assert scan.main() == 0
+    assert "0 of 3 pairs, 2 unanswered: the judge failed)" in out.read_text(encoding="utf-8").splitlines()[0]
+    printed = capsys.readouterr().out
+    summary = json.loads(printed[printed.index("\n{") + 1:])     # the JSON after the per-pair lines
+    assert summary["errors"] == 2
