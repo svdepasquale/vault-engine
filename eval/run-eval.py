@@ -18,7 +18,7 @@ Usage:
   python3 eval/run-eval.py 5        # compare against a wider window
   python3 eval/run-eval.py --gold goldset-it.json   # Italian paired gold set
   python3 eval/run-eval.py --save /tmp/a.json       # keep each query's rank, labels, scores
-  python3 eval/run-eval.py --compare /tmp/a.json    # list the queries that changed since
+  python3 eval/run-eval.py --compare /tmp/a.json    # list the queries that changed since, with a sign test
   python3 eval/run-eval.py --uncovered              # the indexed pages no gold set targets, then exit
 
 Uses the same local embedding backend as retrieve.py (Homebrew llama-embedding
@@ -96,6 +96,7 @@ and 0.65 / 0.88 / 0.754 IT.
 import os
 import hashlib
 import json
+import math
 import re
 import subprocess
 import sys
@@ -105,6 +106,14 @@ from pathlib import Path
 
 def _norm(s):
     return re.sub(r"[*`]", "", s).lower()
+
+
+def sign_test(better, worse):
+    """Exact two-sided sign test: the chance of a split at least this uneven
+    when each moved query is as likely to move up as down (1.0 when none moved)."""
+    n = better + worse
+    tail = sum(math.comb(n, i) for i in range(min(better, worse) + 1))
+    return min(1.0, 2 * tail / 2 ** n)
 
 
 def ku_labels(item, cands):
@@ -375,6 +384,18 @@ if prev is not None:
         labs = f"   labels {b['labels']} → {r['labels']}" if b["labels"] or r["labels"] else ""
         print(f"    rank {b['rank'] or '-'} → {r['rank'] or '-'}{labs}   {r['q']}\n"
               f"      scores {b['scores']} → {r['scores']}")
+    # Flat or not: the queries that crossed each cut, both ways, and an exact
+    # two-sided sign test on them. One moved item out of 40 is 0.025 of R@1, and
+    # an index rebuild moves ranks by itself.
+    both = [(before[r["q"]]["rank"], r["rank"]) for r in rows if r["q"] in before]
+    tally = []
+    for cut in sorted({1, TOP}):
+        def hit(rank):
+            return rank is not None and rank <= cut
+        better = sum(1 for b, a in both if hit(a) and not hit(b))
+        worse = sum(1 for b, a in both if hit(b) and not hit(a))
+        tally.append(f"better {better}, worse {worse} at R@{cut} (sign test p = {sign_test(better, worse):.2f})")
+    print("  " + "; ".join(tally))
     now = {r["q"] for r in rows}
     for q in sorted(set(before) - now):
         print(f"    missing from this run (FAIL above?): {q}")

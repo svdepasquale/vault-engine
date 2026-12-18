@@ -143,6 +143,7 @@ def test_compare_against_the_file_this_run_saves(tmp_path):
     assert (tmp_path / "ran").exists()          # the run went ahead and re-saved it
     assert "CHANGED vs same.json" in out.stdout
     assert "0 of 1 queries" in out.stdout
+    assert "better 0, worse 0 at R@1 (sign test p = 1.00)" in out.stdout
 
 
 def test_a_failed_retrieve_counts_in_every_metric_and_fails_the_run(tmp_path):
@@ -167,3 +168,30 @@ def test_a_failed_retrieve_counts_in_every_metric_and_fails_the_run(tmp_path):
     assert "KU@1=0.50  KU-order=0.50  (n=2;" in out.stdout
     misses = out.stdout.split("MISSES:", 1)[1]
     assert "where is b" in misses
+
+
+RANK_STUB = '''import json, sys
+q = sys.argv[1]
+n = int(q.split()[-1])
+pages = ["wiki/q%d.md" % n] if n < 4 else ["wiki/other.md", "wiki/q%d.md" % n]
+print(json.dumps({"strategy": "bm25+rerank:cosine:model-a",
+                  "candidates": [{"page": p, "text": "t", "score": 0.5} for p in pages]}))
+'''
+
+
+def test_compare_tallies_the_moves_at_each_cut_with_a_sign_test(tmp_path):
+    engine, vault = _stub_engine(tmp_path, RANK_STUB)
+    gold = [{"q": f"query {i}", "gold": [f"wiki/q{i}.md"]} for i in range(10)]
+    (vault / "eval" / "goldset.json").write_text(json.dumps(gold), encoding="utf-8")
+    # Saved run: queries 0-3 at rank 2, 4-9 at rank 1. This run: 0-3 at 1, 4-9 at 2.
+    saved = tmp_path / "before.json"
+    saved.write_text(json.dumps({"top": 3, "rows": [
+        {"q": f"query {i}", "rank": 2 if i < 4 else 1, "labels": None, "scores": [0.5]}
+        for i in range(10)]}), encoding="utf-8")
+    out = subprocess.run([sys.executable, str(engine / "eval" / "run-eval.py"), "--compare", str(saved)],
+                         env={**os.environ, "WIKI_VAULT": str(vault)},
+                         capture_output=True, text=True, check=True).stdout
+    assert "10 of 10 queries" in out
+    # 2 * (C(10,0) + ... + C(10,4)) / 2**10 = 772 / 1024
+    assert ("better 4, worse 6 at R@1 (sign test p = 0.75); "
+            "better 0, worse 0 at R@3 (sign test p = 1.00)") in out
