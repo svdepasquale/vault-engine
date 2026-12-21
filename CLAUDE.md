@@ -1,6 +1,6 @@
 # vault-engine
 
-The code that runs the knowledge vault as long-term memory for coding agents (Claude Code, Codex, pi, or anything that speaks MCP): retrieval, maintenance, ideation, consolidation and evaluation over the knowledge vault. Split out of `knowledge-vault` on 2026-10-06 (history kept with `git filter-repo`): the vault holds the data, this repo the engine. Conventions for the data itself — page schema, writes, the typed graph, the acceptance-gate figures — stay in the vault's `CLAUDE.md` and `WIKI.md`.
+The code that runs the knowledge vault as long-term memory for coding agents (Claude Code, Codex, pi, or anything that speaks MCP): retrieval, maintenance, ideation, consolidation and evaluation. Split out of `knowledge-vault` on 2026-10-06 (history kept with `git filter-repo`): the vault holds the data, this repo the engine. Conventions for the data itself — page schema, writes, the typed graph, the acceptance-gate figures — stay in the vault's `CLAUDE.md` and `WIKI.md`.
 
 ## Contract
 
