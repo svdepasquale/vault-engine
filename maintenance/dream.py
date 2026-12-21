@@ -13,7 +13,7 @@ related but not linked and asks for ideas neither page contains. Stages:
    their descriptions did not. Archived/closed pages, profile pages and
    archive-like pages are never seeds; ~~struck-through~~ text is replaced by
    "[superseded]" so a dead plan is not built on.
-2. Dream: a local generative model (Qwen3.8-Flash-Next on a remote
+2. Dream: a local generative model (Mistral-5-Nano on a remote
    llama-server or Qwen4 35B-A3B on this machine's, thinking off unless --think)
    gets each page's description plus the chunk that bridges to the other
    page, and returns 0-2 ideas as JSON, each quoting both passages. The
@@ -62,14 +62,14 @@ BACKENDS = {
     # llama-server on this machine (named `ollama`, on :11434, until 2026-12-14)
     "local": ("http://127.0.0.1:8080", "Qwen4-35B-A3B"),
     # URL from WIKI_DREAM_EVO_URL or WIKI_LINT_EVO_URL (the same box), e.g. http://<llm-box>:8080
-    "evo": (os.environ.get("WIKI_DREAM_EVO_URL") or os.environ.get("WIKI_LINT_EVO_URL") or "", "Qwen3.8-Flash-Next"),
+    "evo": (os.environ.get("WIKI_DREAM_EVO_URL") or os.environ.get("WIKI_LINT_EVO_URL") or "", "Mistral-5-Nano"),
 }
 DEAD = {"archived", "decommissioned", "superseded", "closed", "deprecated", "erased"}  # = contextual-prefix.py STALE_STATUSES
 SEED_SKIP = re.compile(r"^wiki/(meta/profile/|overview\.md)")
 # Never across a paragraph break, so a stray `~~` cannot swallow live text.
 STRUCK = re.compile(r"~~(?=\S)(?:(?!~~|\n\n).)+?~~", re.S)  # same as contextual-prefix.py
 KINDS = ("automation", "simplification", "synergy", "experiment", "question")
-THINK_CAP = 8192    # the evo server's reasoning-budget for Qwen3.8-Flash-Next (its models.ini)
+THINK_CAP = 8192    # the evo server's reasoning-budget for its model (its models.ini)
 MAX_IDEAS = 2       # per pair: the schema's maxItems, and the cut applied to an unconstrained answer
 MIN_QUOTE = 15
 
