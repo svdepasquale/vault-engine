@@ -336,8 +336,9 @@ print(f"retrieve.py --top {TOP}   gold={GOLD.name} sha256:{GOLD_SHA}   n={n}   v
       f"index={INDEX_SHA}   engine={ENGINE_HEAD}" + (f"   failed={len(failed)}" if failed else ""))
 print(f"  strategy={', '.join(sorted(strategies)) or 'none'}")
 print(f"  {COVERAGE}")
-print(f"  R@1={r1/n:.2f}  R@3={r3/n:.2f}  " + (f"R@{TOP}={rk/n:.2f}  " if TOP != 3 else "")
-      + f"MRR={mrr/n:.3f}")
+# R@3 needs a window of 3: in a smaller one it would be R@TOP under another name.
+print(f"  R@1={r1/n:.2f}  " + (f"R@3={r3/n:.2f}  " if TOP >= 3 else "")
+      + (f"R@{TOP}={rk/n:.2f}  " if TOP not in (1, 3) else "") + f"MRR={mrr/n:.3f}")
 print(f"  avg_chars={chars/n:.0f} (~{chars/n/4:.0f} tokens)  "
       f"avg_distinct_pages={pages_total/n:.2f}")
 print(f"  elapsed={time.time()-t0:.0f}s")
@@ -353,7 +354,8 @@ if ku:
     else:
         # Answer markers only: with no stale side, KU-order reduces to "a
         # chunk with the answer is in the window". List only the misses.
-        print(f"  A@1={k1/len(ku):.2f}  A@{TOP}={ko/len(ku):.2f}  (n={len(ku)} items with "
+        print(f"  A@1={k1/len(ku):.2f}  " + (f"A@{TOP}={ko/len(ku):.2f}  " if TOP > 1 else "")
+              + f"(n={len(ku)} items with "
               f"answer markers; C answer, - none)")
         for q, lab in ku:
             if lab[:1] != "C":

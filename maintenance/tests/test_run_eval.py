@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 RUN_EVAL = Path(__file__).resolve().parent.parent.parent / "eval" / "run-eval.py"
 
 STUB = '''import json, sys
@@ -195,6 +197,34 @@ def test_compare_tallies_the_moves_at_each_cut_with_a_sign_test(tmp_path):
     # 2 * (C(10,0) + ... + C(10,4)) / 2**10 = 772 / 1024
     assert ("better 4, worse 6 at R@1 (sign test p = 0.754); "
             "better 0, worse 0 at R@3 (sign test p = 1.000)") in out
+
+
+WINDOW_STUB = '''import json, sys
+top = int(sys.argv[sys.argv.index("--top") + 1])
+n = int(sys.argv[1].split()[-1])                    # the gold page's rank, and the answer's
+cands = [{"page": "wiki/q%d.md" % n if i == n else "wiki/other.md",
+          "text": "the answer" if i == n else "t", "score": 0.5} for i in range(1, top + 1)]
+print(json.dumps({"strategy": "bm25+rerank:cosine:model-a", "candidates": cands}))
+'''
+
+
+@pytest.mark.parametrize("top, recall, answers", [
+    ("1", "R@1=0.20  MRR=", "A@1=0.20  (n=5"),
+    ("2", "R@1=0.20  R@2=0.40  MRR=", "A@1=0.20  A@2=0.40  (n=5"),
+    ("3", "R@1=0.20  R@3=0.60  MRR=", "A@1=0.20  A@3=0.60  (n=5"),
+    ("5", "R@1=0.20  R@3=0.60  R@5=1.00  MRR=", "A@1=0.20  A@5=1.00  (n=5"),
+])
+def test_a_cut_is_printed_once_and_only_inside_the_window(tmp_path, top, recall, answers):
+    """Below 3 results a rank 3 cannot show, so R@3 would be R@TOP under the wrong name."""
+    engine, vault = _stub_engine(tmp_path, WINDOW_STUB)
+    (vault / "eval" / "goldset.json").write_text(json.dumps(
+        [{"q": f"query {i}", "gold": [f"wiki/q{i}.md"], "current": ["the answer"]} for i in range(1, 6)]),
+        encoding="utf-8")
+    out = subprocess.run([sys.executable, str(engine / "eval" / "run-eval.py"), top],
+                         env={**os.environ, "WIKI_VAULT": str(vault)},
+                         capture_output=True, text=True, check=True).stdout.splitlines()
+    assert [line for line in out if line.startswith(f"  {recall}")]
+    assert [line for line in out if line.startswith(f"  {answers}")]
 
 
 def test_sign_test_keeps_three_decimals_near_the_usual_cut():
