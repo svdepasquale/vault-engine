@@ -181,7 +181,8 @@ def page_meta(page):
     path = VAULT_ROOT / page
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     m = re.search(r"^updated:\s*(\S+)", text, re.M)
-    links = {l.strip().split("/")[-1] for l in LINK.findall(text)}
+    # In a table row the alias pipe is escaped: [[b\|alias]] links b.
+    links = {l.strip().rstrip("\\").strip().split("/")[-1] for l in LINK.findall(text)}
     return (m.group(1) if m else "?"), links
 
 

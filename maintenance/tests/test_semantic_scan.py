@@ -48,6 +48,20 @@ def test_dump_writes_the_pairs_and_leaves_the_round_undated(tmp_path, monkeypatc
     assert not (tmp_path / "wiki" / ".lint" / ".last-learning").exists()   # the old untracked stamp
 
 
+def test_a_link_in_a_table_row_counts_as_a_link(tmp_path, monkeypatch):
+    # There the alias pipe is escaped, and the page name must not keep the backslash.
+    (tmp_path / "wiki").mkdir()
+    page(tmp_path, "alpha", "2026-01-02", "| x | [[beta\\|the beta page]] |\n| y | [[things/gamma \\| g]] |\n"
+                                          "[[delta|plain]] [[epsilon#part]]")
+    page(tmp_path, "beta", "2026-01-03", "No links here.")
+    scan = load(monkeypatch, tmp_path)
+    assert scan.page_meta("wiki/alpha.md") == ("2026-01-02", {"beta", "gamma", "delta", "epsilon"})
+    out = tmp_path / "learn.md"
+    pair = (0.91, "wiki/alpha.md", {"_id": "c-1:0", "raw_text": "x"}, "wiki/beta.md", {"_id": "c-2:0", "raw_text": "y"})
+    assert scan.dump([pair], 1, out) == 0
+    assert "## Page pairs linking neither way (0 of 1)" in out.read_text(encoding="utf-8")
+
+
 def test_stamp_dates_the_round_without_reading_any_pair(tmp_path, monkeypatch):
     (tmp_path / "wiki").mkdir()
     scan = load(monkeypatch, tmp_path)
