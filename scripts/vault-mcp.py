@@ -72,7 +72,7 @@ TOOLS = [
     {
         "name": "vault_search",
         "description": "Search the vault: BM25 plus an embedding rerank. Write the query in "
-                       "English. Returns the best chunks as JSON (page, text, score).",
+                       "English. Returns the best chunks as JSON (page, line, text, score).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -92,7 +92,8 @@ TOOLS = [
             "properties": {
                 "page": {"type": "string", "description": "Path under the vault, or a page name."},
                 "offset": {"type": "integer", "minimum": 1,
-                           "description": "First line, from 1 (default 1)."},
+                           "description": "First line, from 1 (default 1). A search result's "
+                                          "`line` is inside its chunk: start above it."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LINES,
                           "description": f"Lines to return (default {DEFAULT_LINES})."},
             },

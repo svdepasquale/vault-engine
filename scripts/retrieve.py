@@ -38,7 +38,10 @@ Output schema (JSON to stdout):
       "bm25_score": 7.12,
       "rerank_score": 0.81,
       "rerank_source": "cosine:llamacpp2/text-embedding-qwen3-embedding-0.6b",
-      "snippet": "... first 200 chars of the chunk ..."
+      "snippet": "... first 200 chars of the chunk ...",
+      "line": 212          # a line of the page inside the chunk, not its first:
+                           # to read around the chunk, start some lines above.
+                           # Absent when the page changed there since the index
     },
     ...
   ]
@@ -164,6 +167,26 @@ def chunk_snippet(chunk_data, max_chars=200):
     return text[:max_chars].rstrip() + "…"
 
 
+def page_lines(path):
+    """The page's lines as they are now, stripped; [] when it cannot be read."""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [line.strip() for line in text.splitlines()]
+
+
+def chunk_line(text, lines):
+    """The number of the page line that holds the chunk's longest line, or None
+    when none does (the page was edited after the index was built) or several do.
+
+    Compared by its end: the overlap a chunk starts with can cut its first line.
+    """
+    longest = max((line.strip() for line in text.splitlines()), key=len, default="")
+    found = [n for n, line in enumerate(lines, 1) if line.endswith(longest)] if longest else []
+    return found[0] if len(found) == 1 else None
+
+
 def build_candidate(chunk_id, path, bm25_score):
     """The candidate record for one chunk file, or None when it cannot be read."""
     try:
@@ -204,7 +227,7 @@ def main():
                              "per page instead of collapsing to one).")
     parser.add_argument("--compact", action="store_true",
                         help="Minified JSON with minimal fields (chunk_id, page, "
-                             "abs path, score).")
+                             "abs path, score, line).")
     parser.add_argument("--per-page-cap", type=int, default=2,
                         help="Max chunks from any single page in the final result "
                              "(default 2; 0 disables). Stops one long page from "
@@ -317,8 +340,12 @@ def main():
             capped.append(c)
         deduped = capped
 
-    results = []
+    results, pages = [], {}
     for c in deduped[:args.top]:
+        path = c["absolute_path"]
+        if path not in pages:
+            pages[path] = page_lines(path)
+        line = chunk_line(c.get("_text", ""), pages[path])
         if args.compact:
             rec = {
                 "chunk_id": c.get("chunk_id"),
@@ -333,6 +360,8 @@ def main():
                 rec["snippet"] = c.get("snippet")
         else:
             rec = {k: v for k, v in c.items() if not k.startswith("_")}
+        if line:
+            rec["line"] = line
         if args.chunks:
             text = c.get("_text", "")
             if len(text) > MAX_CHUNK_TEXT:

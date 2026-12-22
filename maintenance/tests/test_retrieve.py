@@ -135,3 +135,51 @@ def test_the_embedder_starts_before_the_index_is_parsed(monkeypatch, tmp_path, c
     monkeypatch.setattr(sys, "argv", ["retrieve.py", "where is it", *extra])
     assert mod.main() == 0
     assert steps == order
+
+
+LONGEST = "The backup job writes a snapshot of every volume at 03:10."
+FILLER = "\n".join(f"filler line {i}" for i in range(1, 8))
+
+
+@pytest.mark.parametrize("page, chunk, line", [
+    (f"---\nname: x\n---\n\n## Backups\n\n{LONGEST}\n\nShort.", f"## Backups\n\n{LONGEST}\n\nShort.", 7),
+    # edited after the index was built: lines added above, then the line itself rewritten
+    (f"{FILLER}\n## Backups\n\n{LONGEST}", f"## Backups\n\n{LONGEST}", 10),
+    ("## Backups\n\nThe backup job is gone.", f"## Backups\n\n{LONGEST}", None),
+    # twice in the page: neither can be named
+    (f"{LONGEST}\n\n{LONGEST}", LONGEST, None),
+    # the overlap with the chunk before cuts the first line, a paragraph loses its indent
+    (f"Intro. {LONGEST}\n\nShort.", f"{LONGEST}\n\nShort.", 1),
+    (f"- item\n\n  {LONGEST}", LONGEST, 3),
+    ("", LONGEST, None),
+    (f"{LONGEST}", "", None),
+])
+def test_the_line_of_a_chunk_is_read_from_the_page_as_it_is_now(monkeypatch, tmp_path, page, chunk, line):
+    mod = load(monkeypatch, tmp_path)
+    vault_page = tmp_path / "vault" / "page.md"
+    vault_page.parent.mkdir(exist_ok=True)
+    vault_page.write_text(page, encoding="utf-8")
+    assert mod.chunk_line(chunk, mod.page_lines(vault_page)) == line
+
+
+def test_each_result_says_where_its_chunk_is(tmp_path):
+    vault = tmp_path / "vault"
+    pages = {"long": ["walrus tusks", *["x" * 20] * 3, "walrus " + "y" * 7000], "gone": ["walrus here"]}
+    for i, (name, lines) in enumerate(pages.items()):
+        d = vault / ".vault-meta" / "chunks" / f"c-{i:06d}"
+        d.mkdir(parents=True)
+        text = "\n".join(lines)
+        (d / "chunk-000.json").write_text(json.dumps({
+            "page_path": f"wiki/{name}.md", "page_address": f"c-{i:06d}", "chunk_index": 0,
+            "raw_text": text, "contextualized_text": text}), encoding="utf-8")
+    (vault / "wiki").mkdir()
+    (vault / "wiki" / "long.md").write_text("---\nname: long\n---\n" + "\n".join(pages["long"]), encoding="utf-8")
+    env = {**os.environ, "WIKI_VAULT": str(vault)}
+    subprocess.run([sys.executable, str(SCRIPT.parent / "bm25-index.py"), "build"], env=env,
+                   check=True, capture_output=True)
+    for flags in (["--chunks", "--compact"], ["--chunks"], ["--compact"]):
+        out = subprocess.run([sys.executable, str(SCRIPT), "walrus", "--no-rerank", *flags],
+                             env=env, check=True, capture_output=True, text=True)
+        got = {c["chunk_id"]: c for c in json.loads(out.stdout)["candidates"]}
+        assert got["c-000000:0"]["line"] == 8               # past the cut of the text it returns
+        assert "line" not in got["c-000001:0"]              # the page is not there any more
