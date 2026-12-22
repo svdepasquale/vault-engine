@@ -842,6 +842,11 @@ def embed_all(allow_remote, batch=64):
     a refresh run by hand leaves the index fresh, and the chunks it wrote kept
     no vector until a later page edit (issue #9). With nothing missing it
     embeds and writes nothing (~0.2 s).
+
+    The cache is saved after every batch: the worker runs this under a time
+    limit, and a pass that saved at its end would keep nothing when cut short,
+    so the next one would start over. A save rewrites the whole file (~0.3 s)
+    against the several seconds a full batch takes.
     """
     kind, active, url = pick_backend(allow_remote)
     if kind is None or not active:
@@ -854,7 +859,6 @@ def embed_all(allow_remote, batch=64):
         chunk = load_chunk(p.relative_to(VAULT_ROOT))
         if chunk:
             chunks.append(chunk)
-    added = 0
     for model in active:
         _, doc_prefix = prefix_scheme(model)
         todo, seen = [], set()
@@ -874,22 +878,20 @@ def embed_all(allow_remote, batch=64):
                         else [embed_one(url, model, t) for t in texts])
             except subprocess.TimeoutExpired:
                 # the backend hung: the batches left would each wait the full
-                # timeout, so this model stops here and the vectors embedded
-                # so far are still saved
+                # timeout, so this model stops here; the vectors embedded so far
+                # are on disk
                 log(f"embed-all: batch {i // batch} timed out after "
                     f"{LOCAL_TIMEOUT_SEC}s ({model}) — stopping this model")
                 break
             except Exception as e:
                 log(f"embed-all: batch {i // batch} failed ({model}): {e}")
                 continue
-            for (key, _), vec in zip(part, vecs):
-                if usable(vec):
-                    cache[key] = vec
-                    added += 1
+            good = {key: vec for (key, _), vec in zip(part, vecs) if usable(vec)}
+            if good:
+                cache.update(good)
+                save_cache(cache)
         log(f"embed-all: {tag}{model}: {len(todo)} to embed of {len(chunks)} chunks "
             f"in {time.time() - t0:.1f}s")
-        if added:
-            save_cache(cache)
     return EXIT_OK
 
 

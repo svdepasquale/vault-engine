@@ -402,6 +402,46 @@ def test_a_timed_out_batch_stops_the_model_but_keeps_the_vectors_so_far(monkeypa
     assert len(saved) == 1                            # and what was embedded is saved
 
 
+def vault_of_chunks(monkeypatch, mod, names):
+    pages = mod.META_DIR / "chunks" / "wiki"
+    pages.mkdir(parents=True)
+    for name in names:
+        (pages / f"{name}.json").write_text(json.dumps({"contextualized_text": f"text {name}"}),
+                                            encoding="utf-8")
+    monkeypatch.setattr(mod, "pick_backend", lambda allow_remote: ("local", [QWEN], None))
+
+
+def test_a_killed_embed_all_keeps_its_vectors_and_the_next_one_goes_on(monkeypatch, tmp_path):
+    # the caller runs it under a time limit: a pass that saved only at its end
+    # would keep nothing, and every later one would start over
+    mod = embedder(monkeypatch, tmp_path)
+    vault_of_chunks(monkeypatch, mod, "abcd")
+    runs = []
+
+    def killed_at_c(model, texts):
+        runs.append(list(texts))
+        if texts == ["text c"] and runs.count(texts) == 1:
+            raise SystemExit(143)
+        return [[0.6, 0.8] for _ in texts]
+
+    monkeypatch.setattr(mod, "local_embed_batch", killed_at_c)
+    with pytest.raises(SystemExit):
+        mod.embed_all(False, batch=1)
+    assert len(mod.load_cache()[0]) == 2                        # a and b, on disk
+    assert mod.embed_all(False, batch=1) == mod.EXIT_OK
+    assert runs == [["text a"], ["text b"], ["text c"], ["text c"], ["text d"]]
+    assert len(mod.load_cache()[0]) == 4
+
+
+def test_an_embed_all_with_nothing_new_writes_nothing(monkeypatch, tmp_path):
+    mod = embedder(monkeypatch, tmp_path)
+    vault_of_chunks(monkeypatch, mod, ["a", "zero"])
+    assert mod.embed_all(False, batch=1) == mod.EXIT_OK
+    assert len(mod.load_cache()[0]) == 1                        # the zero vector is not kept
+    monkeypatch.setattr(mod, "save_cache", lambda c: pytest.fail("the cache was rewritten"))
+    assert mod.embed_all(False, batch=1) == mod.EXIT_OK
+
+
 def test_a_zero_vector_is_never_scored_or_cached(monkeypatch, tmp_path):
     mod = embedder(monkeypatch, tmp_path)
     chunks = {"a": {"contextualized_text": "fine chunk"}, "b": {"contextualized_text": "zero chunk"}}
