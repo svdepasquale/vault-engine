@@ -1,19 +1,23 @@
 ---
 name: vault-rounds
-description: "Run the knowledge vault's on-demand rounds — maintenance (lint, clean-up, consolidation) and the dream — when the user asks for one: /vault-rounds [maintenance|dream|all], or in words (\"run the vault maintenance\", \"run the learning round\"). Never unprompted: the SessionStart reminder only offers them."
+description: "Run the knowledge vault's rounds — maintenance (lint, clean-up, consolidation) and the dream — when the user asks for one: /vault-rounds [maintenance|dream|all], or in words (\"run the vault maintenance\", \"run the learning round\"). Never unprompted, unless a scheduler the user set up names the round in its prompt."
 argument-hint: "[maintenance | dream | all]"
 ---
 
 # /vault-rounds — the vault's rounds, by name
 
-Two rounds. **Maintenance** is convergent: it checks, cleans and consolidates what is there. **The dream** is divergent: it proposes what is not. They stay on demand. This skill is how the user asks for one, on whichever machine holds the session; it is not a timer's entry point (both are Claude's judging, which only a session does). Vault: `${WIKI_VAULT:-$HOME/projects/knowledge-vault}`. Engine: `$HOME/projects/vault-engine`. Resolve both to absolute paths on this machine.
+Two rounds. **Maintenance** is convergent: it checks, cleans and consolidates what is there. **The dream** is divergent: it proposes what is not. The user asks for one by name, on whichever machine holds the session, or a scheduler of theirs starts it (§Unattended). Vault: `${WIKI_VAULT:-$HOME/projects/knowledge-vault}`. Engine: `$HOME/projects/vault-engine`. Resolve both to absolute paths on this machine.
 
-Argument: `maintenance`, `dream`, or `all` (both, maintenance first: the dream reads cleaner pages). `learning`, a round of its own until 2026-12-19, now means maintenance. The dream runs only when named, as `dream` or `all`. With no argument, decide what is due after step 3's sync, from the vault's own markers, not from the SessionStart section, which is read before the sync: `.vault-meta/last-learning`, the stamp of maintenance's end (due at 30 days; the name predates the merge), and the newest `date` in `maintenance/dream-ledger.jsonl` (30). `.vault-meta/last-maintenance` dates the lint script alone. Run maintenance if it is due, and name the dream if it is. If nothing is due, say so and ask which one.
+Argument: `maintenance`, `dream`, or `all` (both, maintenance first: the dream reads cleaner pages). `learning`, a round of its own until 2026-12-19, now means maintenance. The dream runs only when named, as `dream` or `all`. With no argument, decide what is due after step 3's sync, from the vault's own markers, not from the SessionStart section, which is read before the sync: `.vault-meta/last-learning`, the stamp of maintenance's end (due at 30 days; the name predates the merge), and `.vault-meta/last-dream`, the stamp of the dream's end (30). `.vault-meta/last-maintenance` dates the lint script alone. Run maintenance if it is due, and name the dream if it is. If nothing is due, say so and ask which one.
+
+## Unattended
+
+A run nobody watches is allowed only when the vault has a page that grants it and sets its limits; the scheduler's prompt names that page. Read it first, whole: where it differs from this skill, it wins. Then every step below that waits for the user is decided by you, after a check by a subagent that did not write the proposal, with the reason on record; what cannot be decided from evidence is left undone and reported the way that page says. Without such a page, or in a session a person opened, nothing here changes: the user decides.
 
 ## Before any round
 
 1. Read the vault's `CLAUDE.md` §Learning vs dream and the procedures page it points to, whole. The steps, the private values (hosts, repos, URLs) and each round's last run live there, not here.
-2. Check the machine is free for it. If the vault records a rule that this machine must not run agents or models while it is used for something else (a game, a stream), check that rule now and stop if it does not hold. Keep loud local compute (a local model judge) out of the vault's night window.
+2. Check the machine is free for it. If the vault records a rule that this machine must not run agents or models while it is used for something else (a game, a stream), check that rule now and stop if it does not hold. No round runs a local generative model; the vault's own night rules hold for any other loud compute.
 3. Sync. A fresh session pulled the other clone a few seconds in; an older or resumed one did not: run `git -C <vault> pull --ff-only`. If it refuses, say why and stop.
 
 ## maintenance
@@ -46,7 +50,7 @@ Invoking `/vault-rounds dream` (or `all`) is the user's explicit go for the mult
 2. Run `Workflow({scriptPath: "<engine>/maintenance/dream-claude.workflow.js", args: {...}})`, with `vault` and `engine` as this machine's absolute paths and the other args as the procedures page gives them.
 3. Review gate. Claude first checks every survivor's premises on the live pages. Then the user gets one message: the endorsed ideas, one line each, and the discarded ones with their reasons.
 4. Every verdict, Claude's and the user's, is a line in the dream ledger. File only what the user approves, on the page it concerns.
-5. Commit the ledger by name: it is outside the auto-commit's pathspec.
+5. Once every idea has its verdict, `date -Iseconds > <vault>/.vault-meta/last-dream`: it dates the round. Commit it and the ledger by name (the ledger is outside the auto-commit's pathspec).
 
 ## Close
 

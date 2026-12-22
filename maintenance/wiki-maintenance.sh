@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# On-demand wiki maintenance (run by hand: a laptop is asleep at any fixed
-# hour; maintenance/README.md). Deterministic, no model: step 1's whitelisted
+# Wiki maintenance, by hand or as the maintenance round's first step (no timer
+# of its own: maintenance/README.md). Deterministic, no model: step 1's whitelisted
 # frontmatter autofix, committed by name; step 2's full lint report in the
 # ignored wiki/.lint/report.json and the run date in
 # .vault-meta/last-maintenance, left uncommitted. The findings are judged and

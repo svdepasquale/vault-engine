@@ -1,7 +1,9 @@
-# On-demand maintenance
+# Maintenance
 
-`wiki-maintenance` is deliberately **not** installed as a timer, and the repo
-ships no launchd job for it.
+`wiki-maintenance` has no timer of its own, and the repo ships no launchd job for
+it. It is the first step of the maintenance round (`skills/vault-rounds`), which a
+person asks for, or a scheduler of theirs starts on a machine that is on at night
+(the skill's §Unattended).
 
 It used to run on a Sunday-03:00 timer on an always-on machine. On a laptop that
 timer is close to useless — the machine is asleep at 03:00, so the run lands
@@ -9,7 +11,7 @@ whenever the lid next opens, which is unpredictable. (It was also the worst
 moment for an LLM-heavy job; since 2026-11-12 it uses no model: autofix and lint,
 seconds.)
 
-Run it by hand instead:
+By hand:
 
     ~/projects/vault-engine/maintenance/wiki-maintenance.sh
 

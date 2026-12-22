@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""semantic-scan.py — local-LLM semantic consistency scan of the vault (pilot).
+"""semantic-scan.py — semantic consistency scan of the vault: candidate pairs for a judge.
 
-Pilot started 2026-09-26 (record and runs: the vault's CLAUDE.md §Semantic scan). Three
-stages, run by hand now and then:
+The maintenance round runs it with --dump (no model; Claude judges the pairs) and
+closes with --stamp. The local judge of stage 2, a pilot of 2026-09-26, left the
+round on 2026-12-22 and runs only by hand. Three stages:
 
 1. Candidate pairs (no model): passages from DIFFERENT pages whose cached
    qwen3 vectors are very similar — where duplicates, contradictions and stale
    copies of the same fact live. Archive-like pages (folds, log, hot, indexes,
    dated meta syntheses, lint/tiling reports) are excluded.
 2. Judgment: with --dump no model runs and Claude judges the written-out pairs;
-   otherwise a local generative model (llama-server on this machine with
+   without it (by hand only) a local generative model (llama-server on this machine with
    Qwen4-35B-A3B by default, or WIKI_SCAN_URL; reasoning_effort "none") labels each pair — contradiction / stale /
    duplicate / none — and must quote the lines that prove it. Each passage
    comes with its neighbouring chunks. Missing links are computed without the
@@ -22,7 +23,7 @@ model never edits a page. Nothing is written into wiki/ outside its untracked
 .lint/. --stamp (no pairs, no model) writes the vault's tracked
 .vault-meta/last-learning once a round's pairs are all judged, their verdicts
 applied or declined: the caller's SessionStart hook reminds when that date gets
-old (the round is on demand, never on a timer), and tracked, the date reaches
+old (a round may start days late), and tracked, the date reaches
 every clone of the vault once it is committed. --dump stamped it until
 2026-12-18, so a round abandoned after the dump read as done for 30 days with
 no pair judged. The judge's URL passes
