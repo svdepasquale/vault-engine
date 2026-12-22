@@ -49,3 +49,25 @@ def test_falls_back_to_the_day_when_no_commit_wrote_the_line(due):
     commit(repo, rel, "---\nname: q\n---\nbody\n", "2026-01-05T20:00:00")
     assert mod.size_at(rel, "2026-01-05") == len(b"body\n")
     assert mod.size_at(rel, "2025-12-31") == 0
+
+
+def consolidated(kb: float, extra: str = "") -> str:
+    """A page consolidated on 2026-01-05 whose body is `kb` KB long."""
+    body = extra + "x" * (int(kb * 1024) - len(extra) - 1) + "\n"
+    return "---\nname: p\nconsolidated: 2026-01-05\n---\n" + body
+
+
+@pytest.mark.parametrize("then, now, named", [
+    (10, 15, True),        # half again and 5 KB more
+    (10, 14.9, False),
+    (4, 8, False),         # doubled, but 4 KB
+    (100, 120, True),      # 20 KB more, far from half again
+    (100, 119.9, False),
+])
+def test_a_consolidated_page_is_due_on_its_growth(due, then, now, named):
+    mod, repo = due
+    rel = "wiki/entities/p.md"
+    commit(repo, rel, consolidated(then), "2026-01-05T20:00:00")
+    commit(repo, rel, consolidated(now), "2026-02-01T10:00:00")
+    [row] = mod.scan()
+    assert row["reason"] == (f"grew {then:.0f}->{now:.0f} KB since consolidated 2026-01-05" if named else "")

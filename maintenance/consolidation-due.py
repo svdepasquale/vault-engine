@@ -17,10 +17,12 @@ Signals, body only:
   struck  ~~struck~~ spans (superseded text still sitting on the page)
 Rule:
   no `consolidated:`        kb >= 15 and (dated >= 5 or struck >= 10)
-  `consolidated: D`         grew >= 50 % and >= 5 KB since D, or >= 3 dated headings newer than D
+  `consolidated: D`         grew >= 50 % and >= 5 KB since D, or >= 20 KB whatever its size,
+                            or >= 3 dated headings newer than D
 Calibrated 2026-10-06 on a 132-page vault: it flagged the 8 journal pages and
 left the large non-journals alone (a 136 KB numbered gotchas catalogue with 2
-dated headings, a 35 KB design document with none).
+dated headings, a 35 KB design document with none). The 20 KB of growth since
+2026-12-22: at +50 % alone a page of 100 KB could take on another 50 unnamed.
 
 Usage:
   consolidation-due.py            print the due pages as a table
@@ -46,7 +48,7 @@ DATED_H_RE = re.compile(r"^#{2,3} .*?\b(20\d\d-\d\d-\d\d)", re.M)
 STRUCK_RE = re.compile(r"~~(?=\S)(?:(?!~~|\n\n).)+?~~", re.S)  # same as contextual-prefix.py
 
 MIN_KB, MIN_DATED, MIN_STRUCK = 15, 5, 10
-REGROW_RATIO, REGROW_KB, REGROW_DATED = 1.5, 5, 3
+REGROW_RATIO, REGROW_KB, REGROW_ANY_KB, REGROW_DATED = 1.5, 5, 20, 3
 
 
 def field(fm, name):
@@ -94,7 +96,8 @@ def scan():
             if cons:
                 then = size_at(rel, cons) / 1024
                 newer = sum(d > cons for d in dates)
-                if then and row["kb"] >= then * REGROW_RATIO and row["kb"] - then >= REGROW_KB:
+                grew = row["kb"] - then
+                if then and (grew >= REGROW_ANY_KB or (grew >= REGROW_KB and row["kb"] >= then * REGROW_RATIO)):
                     row["reason"] = f"grew {then:.0f}->{row['kb']:.0f} KB since consolidated {cons}"
                 elif newer >= REGROW_DATED:
                     row["reason"] = f"{newer} dated sections since consolidated {cons}"
