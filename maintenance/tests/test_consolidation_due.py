@@ -1,6 +1,6 @@
 """Pytest suite for consolidation-due.py (synthetic git repo only)."""
 from __future__ import annotations
-import importlib.util, os, subprocess
+import importlib.util, os, subprocess, sys
 from pathlib import Path
 
 import pytest
@@ -14,6 +14,7 @@ def due(tmp_path, monkeypatch):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     monkeypatch.setattr(mod, "VAULT", tmp_path)
+    monkeypatch.setattr(mod, "DUE_FILE", tmp_path / ".git" / "wiki-consolidate.due")
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     return mod, tmp_path
 
@@ -51,10 +52,17 @@ def test_falls_back_to_the_day_when_no_commit_wrote_the_line(due):
     assert mod.size_at(rel, "2025-12-31") == 0
 
 
-def consolidated(kb: float, extra: str = "") -> str:
-    """A page consolidated on 2026-01-05 whose body is `kb` KB long."""
-    body = extra + "x" * (int(kb * 1024) - len(extra) - 1) + "\n"
-    return "---\nname: p\nconsolidated: 2026-01-05\n---\n" + body
+def page(kb: float, fm: str = "", extra: str = "") -> str:
+    """A page whose body is `kb` KB long and opens with `extra`."""
+    return f"---\nname: p\n{fm}---\n{extra}" + "x" * (int(kb * 1024) - len(extra) - 1) + "\n"
+
+
+def dated(*days: str) -> str:
+    return "".join(f"## Session of {d}\n\ntext\n\n" for d in days)
+
+
+CONSOLIDATED = "consolidated: 2026-01-05\n"
+JOURNAL = dated("2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04", "2026-01-06")
 
 
 @pytest.mark.parametrize("then, now, named", [
@@ -67,7 +75,66 @@ def consolidated(kb: float, extra: str = "") -> str:
 def test_a_consolidated_page_is_due_on_its_growth(due, then, now, named):
     mod, repo = due
     rel = "wiki/entities/p.md"
-    commit(repo, rel, consolidated(then), "2026-01-05T20:00:00")
-    commit(repo, rel, consolidated(now), "2026-02-01T10:00:00")
+    commit(repo, rel, page(then, CONSOLIDATED), "2026-01-05T20:00:00")
+    commit(repo, rel, page(now, CONSOLIDATED), "2026-02-01T10:00:00")
     [row] = mod.scan()
     assert row["reason"] == (f"grew {then:.0f}->{now:.0f} KB since consolidated 2026-01-05" if named else "")
+
+
+def test_a_consolidated_page_is_due_on_new_dated_sections(due):
+    # Counted from the consolidation on: the five it already had are history the pass kept.
+    mod, repo = due
+    old = page(30, CONSOLIDATED, JOURNAL.replace("2026-01-06", "2026-01-05"))
+    commit(repo, "wiki/entities/two.md", old, "2026-01-05T20:00:00")
+    commit(repo, "wiki/entities/three.md", old, "2026-01-05T20:00:00")
+    (repo / "wiki/entities/two.md").write_text(old + dated("2026-01-08", "2026-01-09"), encoding="utf-8")
+    (repo / "wiki/entities/three.md").write_text(old + dated("2026-01-08", "2026-01-09", "2026-01-10"), encoding="utf-8")
+    assert {r["page"]: r["reason"] for r in mod.scan()} == {
+        "wiki/entities/two.md": "", "wiki/entities/three.md": "3 dated sections since consolidated 2026-01-05"}
+
+
+@pytest.mark.parametrize("text, named", [
+    (page(15, extra=JOURNAL), True),
+    (page(15, extra="~~gone~~ " * 10), True),
+    (page(14.9, extra=JOURNAL), False),                          # small: cheap to read as it is
+    (page(140, extra=dated("2026-01-01", "2026-01-02")), False), # large, and no journal
+    (page(35, extra="~~gone~~ " * 9 + "#### 2026-01-01\n" * 9), False),
+    (page(15, "status: Archived\n", JOURNAL), None),             # not scanned at all
+    (page(15, "index: false\n", JOURNAL), None),
+])
+def test_a_page_never_consolidated_is_due_when_it_reads_as_a_journal(due, text, named):
+    mod, repo = due
+    path = repo / "wiki/runbooks/p.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8")
+    reason = "journal-shaped, never consolidated" if named else ""
+    assert [r["reason"] for r in mod.scan()] == ([] if named is None else [reason])
+
+
+def test_only_current_state_pages_are_scanned(due):
+    mod, repo = due
+    for rel in ("entities/a", "sources/b", "runbooks/c", "entities/_index", "meta/2026-01-06-notes", "d"):
+        path = repo / "wiki" / f"{rel}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(page(15, extra=JOURNAL), encoding="utf-8")
+    assert [r["page"] for r in mod.scan()] == ["wiki/entities/a.md", "wiki/sources/b.md", "wiki/runbooks/c.md"]
+
+
+def test_write_lists_the_due_pages_for_the_hook_and_empties_the_list_after(due, monkeypatch, capsys):
+    mod, repo = due
+    pages = repo / "wiki/entities"
+    pages.mkdir(parents=True)
+    # Largest first, not in path order: the SessionStart hook shows only the top of the list.
+    (pages / "a-small.md").write_text(page(16, extra=JOURNAL), encoding="utf-8")
+    (pages / "b-large.md").write_text(page(40, extra=JOURNAL + "~~gone~~"), encoding="utf-8")
+    (pages / "fine.md").write_text(page(40), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["consolidation-due.py", "--write"])
+    assert mod.main() == 0
+    assert mod.DUE_FILE.read_text(encoding="utf-8") == (
+        "wiki/entities/b-large.md\t40\t5\t1\tjournal-shaped, never consolidated\n"
+        "wiki/entities/a-small.md\t16\t5\t0\tjournal-shaped, never consolidated\n")
+    assert "fine.md" not in capsys.readouterr().out
+    for name in ("a-small", "b-large"):
+        (pages / f"{name}.md").unlink()
+    assert mod.main() == 0
+    assert capsys.readouterr().out == "nothing due\n" and mod.DUE_FILE.read_text(encoding="utf-8") == ""

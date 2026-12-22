@@ -1,8 +1,11 @@
-"""Pytest suite for scripts/contextual-prefix.py: the prefix's title and scheme."""
+"""Pytest suite for scripts/contextual-prefix.py: the prefix's title, status and
+scheme, and the struck text the index leaves out."""
 from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent.parent / "scripts" / "contextual-prefix.py"
 
@@ -15,10 +18,10 @@ def load(monkeypatch, tmp_path):
     return mod
 
 
-def page(tmp_path, name, frontmatter):
+def page(tmp_path, name, frontmatter, body="# Heading\n\nThe thing does one job. More text."):
     path = tmp_path / "vault" / "wiki" / "things" / f"{name}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"---\n{frontmatter}\n---\n\n# Heading\n\nThe thing does one job. More text.\n", encoding="utf-8")
+    path.write_text(f"---\n{frontmatter}\n---\n\n{body}\n", encoding="utf-8")
     return path
 
 
@@ -39,6 +42,41 @@ def test_an_explicit_title_wins(monkeypatch, tmp_path):
     mod = load(monkeypatch, tmp_path)
     _, recs = records(mod, page(tmp_path, "some-thing", 'name: Some thing\ntitle: "Chosen title"\ntype: entity'))
     assert recs[0]["prefix"].startswith('This passage is from the wiki page "Chosen title".')
+
+
+@pytest.mark.parametrize("fm, tail", [
+    ("status: archived", " Page status: archived."),
+    ("status: Closed", " Page status: closed."),
+    ('status: superseded\nrelations:\n  replaced_by: ["[[new-thing]]", "[[other|alias]]"]',
+     " Page status: superseded. Replaced by: new-thing, other."),
+])
+def test_every_chunk_of_a_stale_page_says_so(monkeypatch, tmp_path, fm, tail):
+    # A chunk is read without its page: unlabelled, a retired tool reads as current.
+    mod = load(monkeypatch, tmp_path)
+    body = "\n\n".join("One more sentence of the page. " * 80 for _ in range(2))
+    _, recs = records(mod, page(tmp_path, "some-thing", f"name: Some thing\n{fm}\ntype: entity", body))
+    assert len(recs) == 2
+    for r in recs:
+        assert r["prefix"].endswith(tail) and r["contextualized_text"].startswith(r["prefix"])
+
+
+@pytest.mark.parametrize("fm", ["status: active", "description: no status here"])
+def test_a_living_page_carries_no_status(monkeypatch, tmp_path, fm):
+    mod = load(monkeypatch, tmp_path)
+    _, recs = records(mod, page(tmp_path, "some-thing", f"name: Some thing\n{fm}\ntype: entity"))
+    assert "Page status:" not in recs[0]["contextualized_text"]
+
+
+def test_struck_text_is_shown_but_not_indexed(monkeypatch, tmp_path):
+    mod = load(monkeypatch, tmp_path)
+    body = ("The job runs ~~on the old box~~ on the new box. More text.\n\n"
+            "It keeps ~~seven\ndays~~ thirty days. A stray ~~pair of marks.\n\nIt ends~~ in another paragraph.")
+    _, [rec] = records(mod, page(tmp_path, "some-thing", "name: Some thing\ntype: entity", body))
+    assert rec["raw_text"] == body                                   # what a retrieved chunk shows
+    indexed = rec["contextualized_text"]
+    assert "old box" not in indexed and "seven" not in indexed       # the page's first sentence, in the prefix, included
+    assert indexed.count("on the new box.") == 2
+    assert indexed.endswith("thirty days. A stray ~~pair of marks.\n\nIt ends~~ in another paragraph.")
 
 
 def test_a_record_of_another_prefix_scheme_is_rewritten(monkeypatch, tmp_path):

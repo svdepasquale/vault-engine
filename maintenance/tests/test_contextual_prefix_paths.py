@@ -1,5 +1,5 @@
 """Pytest suite for scripts/contextual-prefix.py: which pages an --all run
-collects, and where their chunks are filed."""
+collects, where their chunks are filed, and that they leave with their page."""
 from __future__ import annotations
 
 import importlib.util
@@ -63,6 +63,52 @@ def test_a_page_moved_without_an_edit_gets_its_new_path(monkeypatch, tmp_path):
     old.rename(new)
     assert run_all(monkeypatch, mod) == 0
     assert [r["page_path"] for r in chunk_records(mod)] == ["wiki/sources/alpha.md"]
+
+
+def paragraphs(n):
+    """`n` paragraphs that each fill a chunk."""
+    return "\n\n".join(f"Paragraph {i}. " + "One more sentence of the page. " * 80 for i in range(n))
+
+
+def test_the_chunks_of_a_page_leave_with_it(monkeypatch, tmp_path):
+    # bm25-index.py reads every chunk file on disk: one left behind competes in retrieval for good.
+    vault = tmp_path / "vault"
+    write_page(vault, "wiki/things/kept.md", "name: kept\naddress: c-000001\ntype: entity")
+    gone = write_page(vault, "wiki/things/gone.md", "name: gone\naddress: c-000002\ntype: entity")
+    opted_out = write_page(vault, "wiki/things/old.md", "name: old\naddress: c-000003\ntype: entity")
+    readdressed = write_page(vault, "wiki/things/new.md", "name: new\ntype: entity")
+    mod = load(monkeypatch, vault)
+    assert run_all(monkeypatch, mod) == 0
+    synthetic = mod.derive_synthetic_address(readdressed.resolve())
+    assert sorted(d.name for d in mod.CHUNKS_DIR.iterdir()) == ["c-000001", "c-000002", "c-000003", synthetic]
+    gone.unlink()
+    opted_out.write_text(opted_out.read_text(encoding="utf-8").replace("type:", "index: false\ntype:"), encoding="utf-8")
+    readdressed.write_text(readdressed.read_text(encoding="utf-8").replace("type:", "address: c-000004\ntype:"),
+                           encoding="utf-8")
+    assert run_all(monkeypatch, mod) == 0
+    assert {r["page_path"] for r in chunk_records(mod)} == {"wiki/things/kept.md", "wiki/things/new.md"}
+    assert sorted(d.name for d in mod.CHUNKS_DIR.iterdir()) == ["c-000001", "c-000004"]   # the directories too
+
+
+def test_a_page_opted_out_from_the_start_is_never_chunked(monkeypatch, tmp_path):
+    vault = tmp_path / "vault"
+    write_page(vault, "wiki/things/alpha.md", "name: alpha\ntype: entity")
+    write_page(vault, "wiki/things/old.md", "name: old\nindex: false\ntype: entity")
+    mod = load(monkeypatch, vault)
+    assert run_all(monkeypatch, mod) == 0
+    assert [r["page_path"] for r in chunk_records(mod)] == ["wiki/things/alpha.md"]
+
+
+def test_a_page_that_got_shorter_drops_the_chunks_past_its_end(monkeypatch, tmp_path):
+    vault = tmp_path / "vault"
+    fm = "name: alpha\naddress: c-000001\ntype: entity"
+    write_page(vault, "wiki/things/alpha.md", fm, paragraphs(4))
+    mod = load(monkeypatch, vault)
+    assert run_all(monkeypatch, mod) == 0
+    assert [r["chunk_index"] for r in chunk_records(mod)] == [0, 1, 2, 3]
+    write_page(vault, "wiki/things/alpha.md", fm, paragraphs(2))
+    assert run_all(monkeypatch, mod) == 0
+    assert [r["chunk_index"] for r in chunk_records(mod)] == [0, 1]
 
 
 def run_one(monkeypatch, mod, path):

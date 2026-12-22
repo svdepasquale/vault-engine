@@ -77,3 +77,22 @@ def test_allocation_still_starts_at_one_in_a_new_vault(tmp_path):
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "c-000001"
     assert (vault / ".vault-meta" / "address-counter.txt").read_text().strip() == "2"
+
+
+def test_a_lost_counter_resumes_after_the_highest_address_in_use(tmp_path):
+    # Starting over at 1 would hand out addresses that pages already carry.
+    if not shutil.which("flock"):
+        pytest.skip("allocate-address.sh needs flock")
+    vault = tmp_path / "vault"
+    pages = {"a": "---\naddress: c-000003\n---\nbody\n", "deep/b": "---\nname: b\naddress: c-000041\n---\nbody\n",
+             # Neither is a page's address: one is in the body, one in no frontmatter.
+             "c": "---\nname: c\n---\naddress: c-000900\n", "d": "address: c-000800\n"}
+    for name, text in pages.items():
+        path = vault / "wiki" / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    first = run(ALLOCATE, vault)
+    assert (first.returncode, first.stdout.strip()) == (0, "c-000042"), first.stderr
+    assert "recovered from vault scan" in first.stderr
+    second = run(ALLOCATE, vault)
+    assert (second.returncode, second.stdout.strip(), second.stderr) == (0, "c-000043", "")
