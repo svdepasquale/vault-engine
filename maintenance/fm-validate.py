@@ -13,7 +13,8 @@ whole line (it happened: a batch of descriptions lost their tails that way and
 nothing noticed). This script parses each block with PyYAML and reports:
 
   no_frontmatter  the page does not open with a --- block
-  yaml_error      the block does not parse (the parser's line and reason)
+  yaml_error      the block does not parse (the parser's line and reason), or holds
+                  a value PyYAML cannot build: a date like 2026-11-31, a bare {{x}}
   not_mapping     it parses to something other than key: value pairs
   duplicate_key   a key appears twice (YAML keeps the last, some regexes the first)
   value_mismatch  a top-level value reads differently to YAML than to the line
@@ -97,7 +98,10 @@ def check_text(text, rel):
     block = m.group(1)
     try:
         data = yaml.load(block, Loader=UniqueKeyLoader)
-    except yaml.YAMLError as e:
+    # Not only YAMLError: the constructors let a ValueError (an impossible date), a
+    # TypeError (a mapping as a key) or a KeyError (a wrong tag) through, and one such
+    # page must be named, not end the run for all the others.
+    except Exception as e:
         mark = getattr(e, "problem_mark", None) or getattr(e, "context_mark", None)
         where = f"frontmatter line {mark.line + 1}: " if mark is not None else ""
         reason = getattr(e, "problem", None) or str(e).splitlines()[0]

@@ -90,8 +90,9 @@ def fix_page(path: Path) -> list[str]:
     fm_text = m.group(2)
     try:
         fm = yaml.safe_load(fm_text) or {}
-    except yaml.YAMLError:
-        # malformed YAML → don't touch, leave for human review
+    except Exception:
+        # malformed YAML → don't touch, leave for human review. PyYAML also
+        # raises outside YAMLError: an impossible date is a ValueError.
         return []
 
     if not isinstance(fm, dict):
@@ -131,7 +132,7 @@ def fix_page(path: Path) -> list[str]:
         merged = yaml.safe_load(new_fm)
         if not isinstance(merged, dict):
             return []
-    except yaml.YAMLError:
+    except Exception:
         return []
 
     path.write_text(new_text, encoding="utf-8")

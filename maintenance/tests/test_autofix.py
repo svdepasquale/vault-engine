@@ -138,6 +138,20 @@ def test_undecodable_page_skipped(autofix_module):
     assert "type" in mod.fix_page(good)
 
 
+@pytest.mark.parametrize("line", ["updated: 2026-11-31", "index: !!bool maybe"])
+def test_unreadable_value_skipped(autofix_module, capsys, line):
+    """PyYAML raises more than YAMLError: an impossible date is a ValueError.
+    That page is left alone and the pass still fixes the others."""
+    mod, vault = autofix_module
+    bad = vault / "entities/bad.md"
+    text = f"---\ntitle: Bad\n{line}\n---\nbody\n"
+    write(bad, text)
+    write(vault / "entities/foo.md", "---\nname: Foo\n---\nbody\n")
+    mod.main()
+    assert '"path": "entities/foo.md"' in capsys.readouterr().out
+    assert bad.read_text() == text
+
+
 def test_adds_tags_when_missing(autofix_module):
     mod, vault = autofix_module
     f = vault / "entities/foo.md"
