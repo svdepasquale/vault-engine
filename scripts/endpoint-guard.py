@@ -2,8 +2,8 @@
 """endpoint-guard.py — keep vault text on machines you control.
 
 Every script that POSTs vault content over HTTP checks its URL here first:
-chunks to an embedding server (rerank.py, tiling-check.py), passage pairs to
-the semantic-scan judge, page pairs to the dream model.
+chunks to an embedding server (rerank.py), passage pairs to the semantic-scan
+judge, page pairs to the dream model.
 
 A URL passes when every address its host resolves to is non-global:
 loopback, RFC 1918 LAN, the 100.64.0.0/10 shared range a tailnet hands out,
@@ -12,7 +12,7 @@ tailnet works with no flag, and a public address — a cloud API, a typo that
 happens to resolve — is refused. A host that does not resolve is refused
 too: the guard does not guess where it would point. Opt in to public hosts
 with WIKI_ALLOW_PUBLIC_ENDPOINTS=1, or with the calling script's own flag
-(rerank.py and tiling-check.py keep --allow-remote-backend).
+(rerank.py's --allow-remote-backend).
 
   endpoint-guard.py URL    exit 0 when URL may receive vault text, else 1
                            with the reason on stderr (for shell callers)

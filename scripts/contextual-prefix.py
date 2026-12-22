@@ -318,8 +318,7 @@ def process_page(page_path, rebuild=False, peek=False, progress_label="", claime
     chunks = chunk_body(content)
 
     # Prune orphan chunk files left over from a previous, longer version of this
-    # page (v1.7.3; closes the chunk-writer counterpart of the cache GC that
-    # tiling-check.py already does). chunk_body() may now yield fewer chunks than
+    # page (v1.7.3). chunk_body() may now yield fewer chunks than
     # last run; without this, stale chunk-NNN.json files survive on disk and
     # discover_chunks() (bm25-index.py) globs every chunk-*.json — so deleted
     # page content keeps scoring in BM25 + rerank. keep == 0 (empty body) prunes

@@ -236,7 +236,7 @@ def gc_embed_cache():
     `<model>:<EMBED_SCHEME>:<input_hash>`), so a stale entry is never wrongly
     read — it is pure disk bloat. We therefore skip silently on any contention
     or error rather than failing the build. Uses LOCK_NB so a concurrent rerank writer
-    is never blocked. Mirrors tiling-check.py's orphan-cache GC.
+    is never blocked.
     """
     if not EMBED_CACHE_PATH.is_file():
         return
