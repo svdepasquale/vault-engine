@@ -14,9 +14,13 @@ Modes:
   recall.py --hook                 read the hook JSON on stdin, print the
                                    UserPromptSubmit envelope (or nothing)
   recall.py "<prompt>"             debug: show the decision
-  recall.py --eval GOLD.json [--cache .git/recall-eval-cache.json]
+  recall.py --eval GOLD.json [--cache /tmp/recall-eval-cache.json]
                                    sweep thresholds on a labelled prompt set,
-                                   after the ranking ceiling
+                                   after the ranking ceiling; the cache holds the
+                                   retrieval, for the runs that change only how it
+                                   is scored, and is dropped when the index, the
+                                   cached vectors, the retrieval scripts or their
+                                   switches changed
 
 The hook never blocks a prompt: any error means no injection, exit 0.
 The log (.git/wiki-recall.log, untracked) stores a hash and the length of
@@ -52,6 +56,7 @@ FEATURE = os.environ.get("WIKI_RECALL_FEATURE", "qwen")   # qwen | nomic | mean
 MAX_POINTERS = 2
 MAX_QUERY_CHARS = 600
 EXCERPT_CHARS = 220
+RETRIEVE_ARGS = ["--top", "5", "--chunks", "--compact", "--scores"]
 RETRIEVE_TIMEOUT_SEC = 8   # the hook itself is capped at 10 s in settings.json
 
 TRIVIAL_RE = re.compile(
@@ -92,8 +97,7 @@ def retrieve(query):
     # left to enforce its time limit. A new session makes retrieve.py the group
     # leader, so a timeout can kill the whole tree.
     proc = subprocess.Popen(
-        [sys.executable, str(RETRIEVE), "-", "--top", "5", "--chunks",
-         "--compact", "--scores"],
+        [sys.executable, str(RETRIEVE), "-", *RETRIEVE_ARGS],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         start_new_session=True, cwd=str(VAULT_ROOT))
     try:
@@ -254,12 +258,59 @@ def hook():
     return 0
 
 
+def index_sha():
+    """Content hash of the BM25 index, computed as eval/run-eval.py does."""
+    try:
+        docs = json.loads((VAULT_ROOT / ".vault-meta" / "bm25" / "index.json")
+                          .read_text(encoding="utf-8")).get("docs", {})
+    except (json.JSONDecodeError, OSError):
+        return "none"
+    key = sorted((cid, d.get("input_hash") or d.get("path"), d.get("dl")) for cid, d in docs.items())
+    return hashlib.sha256(json.dumps(key).encode("utf-8")).hexdigest()[:12]
+
+
+def vectors_sha():
+    """Hash of the embed cache: a chunk with no vector there is invisible to the dense fill."""
+    try:
+        return hashlib.sha256((VAULT_ROOT / ".vault-meta" / "embed-cache.json").read_bytes()).hexdigest()[:12]
+    except OSError:
+        return "none"
+
+
+def made_with():
+    """What a cached retrieval depends on besides its query: one that differs in
+    any of these answers for another retrieval. The WIKI_RECALL_* switches score
+    the results and WIKI_VAULT is where the index is, so neither counts. Which
+    embedding models were there is not recorded: evaluate() keeps no answer given
+    without any, and its header names the ones that gave the others."""
+    code = hashlib.sha256()
+    for name in ("retrieve.py", "rerank.py", "bm25-index.py"):
+        code.update((RETRIEVE.parent / name).read_bytes())
+    return {"index": index_sha(), "vectors": vectors_sha(), "engine": code.hexdigest()[:12], "args": RETRIEVE_ARGS,
+            "env": {k: v for k, v in sorted(os.environ.items())
+                    if k.startswith("WIKI_") and k != "WIKI_VAULT" and not k.startswith("WIKI_RECALL")}}
+
+
+def load_eval_cache(path, now):
+    """The cached results in `path` when `now` made them, else {}."""
+    if not path.is_file():
+        return {}
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(saved, dict):
+        sys.exit(f"--cache {path} is not a retrieval cache")       # it would be overwritten
+    then = saved.get("made_with") or {}
+    changed = [k for k in now if then.get(k) != now[k]]
+    if changed:
+        print(f"cache {path} discarded: made with another {', '.join(changed)}", file=sys.stderr)
+        return {}
+    return saved["results"]
+
+
 def evaluate(gold_path, cache_path=None):
     gold = json.loads(Path(gold_path).read_text(encoding="utf-8"))
-    cache = {}
-    if cache_path and Path(cache_path).is_file():
-        cache = json.loads(Path(cache_path).read_text(encoding="utf-8"))
-    rows = []
+    now = made_with()
+    cache = load_eval_cache(Path(cache_path), now) if cache_path else {}
+    rows, cached = [], 0
     for item in gold:
         prompt = item["prompt"]
         if is_trivial(prompt):
@@ -267,12 +318,24 @@ def evaluate(gold_path, cache_path=None):
             continue
         query = query_for(prompt)
         key = hashlib.sha256(query.encode("utf-8")).hexdigest()
+        cached += key in cache
         if key not in cache:
             cache[key] = retrieve(query)
         rows.append((item, cache[key]))
-    if cache_path:
-        Path(cache_path).write_text(json.dumps(cache), encoding="utf-8")
+    moved = [k for k, v in made_with().items() if v != now[k]]
+    if moved:
+        print(f"WARN: {', '.join(moved)} changed during the run: the queries did not all see the "
+              "same corpus" + (", and the cache is not saved" if cache_path else ""), file=sys.stderr)
+        if "vectors" in moved:
+            print("  A query embeds the chunks it finds without a vector: run "
+                  "rerank.py --embed-all first", file=sys.stderr)
+    elif cache_path:
+        keep = {k: res for k, res in cache.items() if "noop" not in res.get("strategy", "")}
+        Path(cache_path).write_text(json.dumps({"made_with": now, "results": keep}), encoding="utf-8")
 
+    strategies = sorted({res.get("strategy", "unknown") for _, res in rows if res is not None})
+    print(f"index={now['index']}   strategy={', '.join(strategies) or 'none'}   "
+          f"{cached} of {sum(1 for _, res in rows if res is not None)} retrievals from the cache")
     kinds = {k: sum(1 for i, _ in rows if i["kind"] == k) for k in ("positive", "negative", "trivial")}
     trivial_skipped = sum(1 for i, r in rows if i["kind"] == "trivial" and r is None)
     nontrivial_skipped = [i["id"] for i, r in rows if i["kind"] != "trivial" and r is None]

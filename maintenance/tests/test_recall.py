@@ -175,3 +175,117 @@ def test_the_eval_measures_the_pointer_the_hook_would_print(monkeypatch, tmp_pat
     assert mod.evaluate(sweep_gold(tmp_path)) == 0
     row = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("qwen     0.60"))
     assert int(row.split("|")[-1]) == len(shown)
+
+
+def cached_eval(mod, monkeypatch, tmp_path, capsys, strategy="bm25+rerank:cosine:x"):
+    """One --eval --cache run: (queries retrieved, stdout, stderr)."""
+    asked = []
+
+    def retrieve(query):
+        asked.append(query)
+        return {"strategy": strategy,
+                "candidates": [{"page": "wiki/a.md", "text": "t", "cosine": {mod.QWEN: 0.60}}]}
+
+    monkeypatch.setattr(mod, "retrieve", retrieve)
+    assert mod.evaluate(sweep_gold(tmp_path), str(tmp_path / "cache.json")) == 0
+    out = capsys.readouterr()
+    return len(asked), out.out, out.err
+
+
+def write_index(mod, input_hash):
+    path = mod.VAULT_ROOT / ".vault-meta" / "bm25" / "index.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"docs": {"c-000001:0": {"input_hash": input_hash, "dl": 3}}}), encoding="utf-8")
+
+
+def write_vectors(mod, *hashes):
+    path = mod.VAULT_ROOT / ".vault-meta" / "embed-cache.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({f"x:v1:{h}": [1.0] for h in hashes}), encoding="utf-8")
+
+
+def test_a_reused_cache_answers_only_for_what_made_it(monkeypatch, tmp_path, capsys):
+    """The key is the prompt alone, so the file says which retrieval answered it."""
+    monkeypatch.delenv("WIKI_DENSE_FILL", raising=False)
+    mod = load(monkeypatch, tmp_path)
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    for name in ("retrieve.py", "rerank.py", "bm25-index.py"):
+        (engine / name).write_text("v1", encoding="utf-8")
+    monkeypatch.setattr(mod, "RETRIEVE", engine / "retrieve.py")
+    write_index(mod, "h1")
+
+    def run():
+        return cached_eval(mod, monkeypatch, tmp_path, capsys)
+
+    asked, out, _ = run()
+    assert asked == 1 and "strategy=bm25+rerank:cosine:x" in out and "index=none" not in out
+    asked, again, err = run()
+    assert asked == 0 and err == ""
+    assert again.splitlines()[1:] == out.splitlines()[1:]
+    # what only this script reads leaves the retrieval as it was
+    monkeypatch.setenv("WIKI_RECALL_THRESHOLD", "0.50")
+    assert run()[0] == 0
+    write_index(mod, "h2")
+    asked, moved, err = run()
+    assert asked == 1 and "index" in err and "discarded" in err
+    assert moved.splitlines()[0] != out.splitlines()[0]              # the header names the new index
+    assert run()[0] == 0
+    write_vectors(mod, "h2")                                         # the dense fill has more to draw from
+    asked, _, err = run()
+    assert asked == 1 and "vectors" in err and "discarded" in err
+    assert run()[0] == 0
+    (engine / "rerank.py").write_text("v2", encoding="utf-8")        # same index, other ranking code
+    asked, _, err = run()
+    assert asked == 1 and "engine" in err
+    monkeypatch.setenv("WIKI_DENSE_FILL", "0")                       # and a switch that changes it
+    asked, _, err = run()
+    assert asked == 1 and "env" in err
+    # an index that went away is not the one the answers came from
+    (mod.VAULT_ROOT / ".vault-meta" / "bm25" / "index.json").unlink()
+    asked, out, _ = run()
+    assert asked == 1 and "index=none" in out
+
+
+def test_a_cache_with_no_record_of_what_made_it_is_not_used(monkeypatch, tmp_path, capsys):
+    mod = load(monkeypatch, tmp_path)
+    query = mod.query_for("where does the alpha service run")
+    old = {mod.hashlib.sha256(query.encode("utf-8")).hexdigest(): {"strategy": "s", "candidates": []}}
+    (tmp_path / "cache.json").write_text(json.dumps(old), encoding="utf-8")
+    asked, _, err = cached_eval(mod, monkeypatch, tmp_path, capsys)
+    assert asked == 1 and "discarded" in err
+
+
+def test_a_file_that_is_no_cache_is_left_alone(monkeypatch, tmp_path):
+    mod = load(monkeypatch, tmp_path)
+    monkeypatch.setattr(mod, "retrieve", lambda query: {"strategy": "s", "candidates": []})
+    gold = sweep_gold(tmp_path)
+    before = Path(gold).read_bytes()
+    with pytest.raises(SystemExit):
+        mod.evaluate(gold, gold)                                    # --cache given the gold file
+    assert Path(gold).read_bytes() == before
+
+
+@pytest.mark.parametrize("write, name", [(write_index, "index"), (write_vectors, "vectors")])
+def test_a_corpus_that_moved_during_the_run_leaves_no_cache(monkeypatch, tmp_path, capsys, write, name):
+    """An index rebuilt meanwhile, or chunks the run's first queries embedded for its later ones."""
+    mod = load(monkeypatch, tmp_path)
+    write(mod, "h1")
+
+    def retrieve(query):
+        write(mod, "h2")
+        return {"strategy": "s", "candidates": []}
+
+    monkeypatch.setattr(mod, "retrieve", retrieve)
+    assert mod.evaluate(sweep_gold(tmp_path), str(tmp_path / "cache.json")) == 0
+    assert f"WARN: {name} changed during the run" in capsys.readouterr().err
+    assert not (tmp_path / "cache.json").exists()
+
+
+def test_an_answer_given_without_an_embedder_is_never_reused(monkeypatch, tmp_path, capsys):
+    mod = load(monkeypatch, tmp_path)
+    for noop in ("bm25+rerank:noop-no-backend", "bm25+rerank:noop-embed-error"):
+        asked, out, _ = cached_eval(mod, monkeypatch, tmp_path, capsys, strategy=noop)
+        assert asked == 1 and "0 of 1 retrievals from the cache" in out
+    assert cached_eval(mod, monkeypatch, tmp_path, capsys)[0] == 1      # the embedder is back
+    assert cached_eval(mod, monkeypatch, tmp_path, capsys)[0] == 0
