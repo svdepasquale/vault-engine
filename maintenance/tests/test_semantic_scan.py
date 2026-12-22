@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util, json, re
 from pathlib import Path
 
+import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "semantic-scan.py"
 
@@ -125,15 +126,36 @@ def test_a_request_the_server_refuses_stops_the_scan_and_keeps_the_last_report(t
     assert "refused the request (HTTP 400)" in capsys.readouterr().err
 
 
-def test_a_pair_too_long_for_the_context_does_not_stop_the_scan(tmp_path, monkeypatch):
-    code, report = scan_with_one_pair(
-        tmp_path, monkeypatch, 400, b'{"error":{"code":400,"type":"exceed_context_size_error"}}')
+@pytest.mark.parametrize("status", [308, 401, 403, 404, 405, 422])
+def test_any_refusal_that_every_pair_would_get_stops_the_scan(tmp_path, monkeypatch, capsys, status):
+    # A wrong path, model or credential: the message says which URL and what it answered.
+    code, report = scan_with_one_pair(tmp_path, monkeypatch, status, b"no route here")
+    assert code == 2
+    assert report == "the last round's report\n"
+    err = capsys.readouterr().err
+    assert f"(HTTP {status})" in err and "http://127.0.0.1:8080/v1/chat/completions" in err and "no route here" in err
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8080", "http://127.0.0.1:8080/", "http://127.0.0.1:8080/v1",
+                                 "http://127.0.0.1:8080/v1/"])
+def test_the_judge_url_may_carry_the_api_prefix(tmp_path, monkeypatch, url):
+    monkeypatch.setenv("WIKI_SCAN_URL", url)
+    assert load(monkeypatch, tmp_path).API == "http://127.0.0.1:8080/v1/chat/completions"
+
+
+@pytest.mark.parametrize("status, body", [
+    (400, b'{"error":{"code":400,"type":"exceed_context_size_error"}}'),
+    (413, b"too large"),
+])
+def test_a_pair_too_long_for_the_context_does_not_stop_the_scan(tmp_path, monkeypatch, status, body):
+    code, report = scan_with_one_pair(tmp_path, monkeypatch, status, body)
     assert code == 0
     assert report != "the last round's report\n"
 
 
-def test_a_server_error_on_a_pair_is_recorded_and_the_scan_goes_on(tmp_path, monkeypatch):
-    code, report = scan_with_one_pair(tmp_path, monkeypatch, 503)
+@pytest.mark.parametrize("status", [408, 429, 503])
+def test_a_passing_error_on_a_pair_is_recorded_and_the_scan_goes_on(tmp_path, monkeypatch, status):
+    code, report = scan_with_one_pair(tmp_path, monkeypatch, status)
     assert code == 0
     assert report != "the last round's report\n"
 
@@ -175,7 +197,6 @@ def test_a_judge_that_dies_after_the_first_pair_is_counted(tmp_path, monkeypatch
 
 
 def test_stamp_refuses_to_ride_along_with_a_dump(tmp_path, monkeypatch):
-    import pytest
     (tmp_path / "wiki").mkdir()
     scan = load(monkeypatch, tmp_path)
     monkeypatch.setattr("sys.argv", ["semantic-scan.py", "--stamp", "--dump", str(tmp_path / "learn.md")])

@@ -66,8 +66,9 @@ LINK = re.compile(r"\[\[([^\]|#]+)")
 # llama-server on this machine by default (start it first: it does not run as
 # a service here; Ollama on :11434 until 2026-12-14); WIKI_SCAN_URL points the
 # judge at another OpenAI-compatible server instead (e.g. http://<llm-box>:8080;
-# pass --model as it lists it).
-API = (os.environ.get("WIKI_SCAN_URL") or "http://127.0.0.1:8080").rstrip("/") + "/v1/chat/completions"
+# pass --model as it lists it), with or without the /v1 most clients expect.
+API = ((os.environ.get("WIKI_SCAN_URL") or "http://127.0.0.1:8080").rstrip("/").removesuffix("/v1")
+       + "/v1/chat/completions")
 
 PROMPT = """You check a technical wiki (a knowledge base curated by Claude) for consistency between two passages from DIFFERENT pages.
 
@@ -317,13 +318,16 @@ def main():
         try:
             r = ask(prompt, args.model, args.max_tokens, args.reasoning)
         except urllib.error.HTTPError as e:
-            detail = e.read(600).decode("utf-8", "replace").strip() if e.code == 400 else ""
-            if e.code == 400 and k == 1 and "exceed_context_size" not in detail:
+            detail = e.read(600).decode("utf-8", "replace").strip() if e.code < 500 else ""
+            if (k == 1 and e.code < 500 and e.code not in (408, 413, 429)
+                    and "exceed_context_size" not in detail):
                 # The request itself is refused — a reasoning level the model's template
-                # lacks, a model id the server does not have — and every pair would fail
-                # the same way: stop before an all-UNPARSED report replaces the last one.
-                # A pair too long for the context is that pair's own refusal.
-                print(f"the server refused the request (HTTP 400): {detail}\nnothing written", file=sys.stderr)
+                # lacks, a model id or a path the server does not have, a credential it
+                # wants — and every pair would fail the same way: stop before an
+                # all-UNPARSED report replaces the last one. A pair too long for the
+                # context (or a 413) is that pair's own refusal; 408 and 429 pass.
+                print(f"the server refused the request (HTTP {e.code}) at {API}: {detail}\nnothing written",
+                      file=sys.stderr)
                 return 2
             r = {"content": "", "finish": f"error: {e}", "secs": None}
         except urllib.error.URLError as e:
