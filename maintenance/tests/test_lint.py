@@ -187,6 +187,38 @@ def test_brief_only_keeps_findings_about_the_given_pages(lint_module, tmp_path, 
     assert buf.getvalue().splitlines() == ["dead_link: [[nowhere]] in entities/c.md"]
 
 
+def brief_only(mod, monkeypatch, *only) -> list[str]:
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf)
+    mod.main(brief=True, only=set(only))
+    return buf.getvalue().splitlines()
+
+
+def test_brief_only_reports_the_links_a_rename_or_deletion_left_behind(lint_module, tmp_path, monkeypatch):
+    # No page to give the finding to: `old` is gone, and the pages that link it
+    # were not edited. Its old path, which no longer exists, still finds them.
+    write(tmp_path / "entities/ref.md", graph_page("ref") + "[[new]] [[old]]\n")
+    write(tmp_path / "entities/ref2.md", graph_page("ref2") + "[[ref]] [[ref2]] [[entities/old]]\n")
+    write(tmp_path / "entities/new.md", graph_page("new") + "[[ref]] [[elsewhere]]\n")
+    left = ["dead_link: [[entities/old]] in entities/ref2.md", "dead_link: [[old]] in entities/ref.md"]
+    assert sorted(brief_only(lint_module, monkeypatch, "entities/old.md")) == left
+    assert sorted(brief_only(lint_module, monkeypatch, "entities/new.md", "entities/old.md")) == [
+        "dead_link: [[elsewhere]] in entities/new.md", *left]
+    # Another page's name is no match: a longer one, or the same one in another directory's path link.
+    assert brief_only(lint_module, monkeypatch, "entities/older.md") == []
+    assert brief_only(lint_module, monkeypatch, "sources/old.md") == ["dead_link: [[old]] in entities/ref.md"]
+
+
+def test_the_pages_of_a_finding_come_in_path_order(lint_module, tmp_path, monkeypatch):
+    names = ["d", "b", "f", "a", "e", "c"]
+    for n in names:
+        write(tmp_path / n / "same.md", graph_page(n) + "[[same]] [[nowhere]]\n")
+    in_order = [f"{n}/same.md" for n in sorted(names)]
+    found = {f["type"]: f for f in run(lint_module, monkeypatch)}
+    assert found["dead_link"]["referrers"] == in_order
+    assert found["duplicate_title"]["paths"] == in_order
+
+
 def test_brief_is_empty_on_a_clean_vault(lint_module, tmp_path, monkeypatch):
     write(tmp_path / "entities/a.md", graph_page("a", fm='relations:\n  hosted_on: "[[b]]"\n') + "[[b]]\n")
     write(tmp_path / "entities/b.md", graph_page("b", fm='relations:\n  hosts: "[[a]]"\n') + "[[a]]\n")

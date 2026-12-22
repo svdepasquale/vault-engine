@@ -24,8 +24,10 @@ Findings:
 --brief prints one line per finding except the age/size ones (stale,
 hot_oversize, hub_lag), nothing when there are none: the form a
 session-start hook can show as is. `--brief --only PAGE...` keeps the findings
-that involve those pages (as path, referrer or declaring page; `wiki/` prefix
-optional): the form a hook uses for the pages a session just changed.
+that involve those pages (as path, referrer, declaring page or the missing
+target of a dead link; `wiki/` prefix optional): the form a hook uses for the
+pages a session just changed. A PAGE need not exist: the old path of a page
+renamed or deleted finds the links left to it.
 Exits 4 with no vault at WIKI_VAULT (no wiki/ directory there).
 """
 from __future__ import annotations
@@ -294,6 +296,15 @@ def involves(f: dict) -> set[str]:
     pages.discard(None)
     return pages
 
+def concerns(f: dict, only: set[str]) -> bool:
+    """Whether a finding involves one of the `only` pages. A dead link's target
+    is no page of the vault, so it is matched by name, bare or as a path: after
+    a rename or a deletion the pages that still link it are not the edited ones."""
+    if involves(f) & only:
+        return True
+    return f["type"] == "dead_link" and any(
+        f["target"] in (p.removesuffix(".md"), slug(Path(p))) for p in only)
+
 def slug(p: Path) -> str:
     return p.stem
 
@@ -406,7 +417,7 @@ def main(brief: bool = False, only: set[str] | None = None) -> int:
         findings.append({
             "type": "dead_link",
             "target": tgt,
-            "referrers": [r.relative_to(VAULT).as_posix() for r in refs],
+            "referrers": sorted(r.relative_to(VAULT).as_posix() for r in refs),
         })
 
     for p, fm in fm_cache.items():
@@ -429,7 +440,7 @@ def main(brief: bool = False, only: set[str] | None = None) -> int:
             findings.append({
                 "type": "duplicate_title",
                 "slug": s,
-                "paths": [p.relative_to(VAULT).as_posix() for p in ps],
+                "paths": sorted(p.relative_to(VAULT).as_posix() for p in ps),
             })
 
     findings.extend(duplicate_addresses(fm_cache))
@@ -493,7 +504,7 @@ def main(brief: bool = False, only: set[str] | None = None) -> int:
 
     if brief:
         for f in findings:
-            if f["type"] not in BRIEF_SKIP and (only is None or involves(f) & only):
+            if f["type"] not in BRIEF_SKIP and (only is None or concerns(f, only)):
                 print(brief_line(f))
         return 0
 
