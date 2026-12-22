@@ -26,6 +26,11 @@ import urllib.parse
 OPT_IN_ENV = "WIKI_ALLOW_PUBLIC_ENDPOINTS"
 
 
+class Unresolved(str):
+    """The refusal of a host no resolver knows now. For a caller that can go on
+    without its server: the machine may only be away, unlike a wrong address."""
+
+
 def check(url, allow_public=False):
     """None when `url` may receive vault text, else the reason it may not."""
     if allow_public or os.environ.get(OPT_IN_ENV) == "1":
@@ -41,7 +46,8 @@ def check(url, allow_public=False):
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except (socket.gaierror, UnicodeError) as e:
-        return f"host {host!r} does not resolve ({e}), so where it points cannot be checked"
+        why = f"host {host!r} does not resolve ({e}), so where it points cannot be checked"
+        return Unresolved(why) if isinstance(e, socket.gaierror) else why     # UnicodeError: no valid name
     public = sorted({info[4][0] for info in infos
                      if ipaddress.ip_address(info[4][0].split("%")[0]).is_global})
     if public:

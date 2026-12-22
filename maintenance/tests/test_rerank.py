@@ -1,6 +1,6 @@
 """Pytest suite for scripts/rerank.py's dense candidates and cross-encoder arm (fakes, no model)."""
 from __future__ import annotations
-import importlib.util, json, stat, subprocess
+import importlib.util, json, socket, stat, subprocess
 from pathlib import Path
 
 import pytest
@@ -548,3 +548,37 @@ def test_http_backend_matches_the_ids_it_actually_serves(monkeypatch, tmp_path):
     assert picked("nomic-embed-text", ["nomic-embed-text:latest"], "tagged") == ["nomic-embed-text"]
     assert picked("nomic-embed-text:v1.5", ["nomic-embed-text:v1.5"], "own") == ["nomic-embed-text:v1.5"]
     assert picked("nomic-embed-text", ["other-model:latest"], "absent") == []
+
+
+def test_an_embedding_host_that_does_not_resolve_is_no_backend(monkeypatch, tmp_path, capsys):
+    """The tailnet or its DNS is down: the BM25 order still answers, and nothing is sent."""
+    monkeypatch.setenv("WIKI_EMBED_URL", "http://embed-box:1234")
+    monkeypatch.delenv("WIKI_ALLOW_PUBLIC_ENDPOINTS", raising=False)
+    mod, _ = load(monkeypatch, tmp_path, "off")
+
+    def away(*args, **kwargs):
+        raise socket.gaierror(-3, "Temporary failure in name resolution")
+
+    monkeypatch.setattr(socket, "getaddrinfo", away)
+    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda *a, **k: pytest.fail("a request was made"))
+    out = mod.rerank("q", [{"path": "a"}, {"path": "b"}], top_k=None)
+    assert [(c["path"], c["rerank_source"]) for c in out] == [("a", "noop-no-backend"), ("b", "noop-no-backend")]
+    assert "embed-box" in capsys.readouterr().err
+    assert mod.embed_all(False) == mod.EXIT_NO_BACKEND
+
+
+@pytest.mark.parametrize("url, resolves_to", [
+    ("http://embed-box:1234", "8.8.8.8"),       # a public address
+    ("ftp://embed-box/x", "10.0.0.5"),          # not a URL a server answers on
+    ("http://embed..box:1234", None),           # a name no resolver can take
+])
+def test_an_embedding_url_the_guard_refuses_still_stops_the_run(monkeypatch, tmp_path, url, resolves_to):
+    monkeypatch.setenv("WIKI_EMBED_URL", url)
+    monkeypatch.delenv("WIKI_ALLOW_PUBLIC_ENDPOINTS", raising=False)
+    mod, _ = load(monkeypatch, tmp_path, "off")
+    if resolves_to:
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (resolves_to, 0))])
+    with pytest.raises(SystemExit) as stop:
+        mod.rerank("q", [{"path": "a"}], top_k=None)
+    assert stop.value.code == mod.EXIT_USAGE

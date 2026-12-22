@@ -426,7 +426,10 @@ def pick_backend(allow_remote):
         local = local_models()
         if local:
             return "local", local, None
-    url = embed_url(allow_remote)
+    url, unresolved = embed_url(allow_remote)
+    if unresolved:
+        log(f"WIKI_EMBED_URL={url}: {unresolved}")
+        return None, [], url
     alive, models = backend_alive(url)
     if not alive:
         return None, [], url
@@ -459,8 +462,13 @@ def cosine(a, b):
 
 
 def embed_url(allow_remote):
+    """(url, None), or (url, reason) when its host does not resolve: no text can
+    leave for it and the BM25 order still answers, as with a server that is off.
+    An address the guard refuses is a wrong setting and stops the run."""
     url = os.environ.get("WIKI_EMBED_URL", DEFAULT_EMBED_URL).rstrip("/")
     why = _guard.check(url, allow_public=allow_remote)
+    if isinstance(why, _guard.Unresolved):
+        return url, why
     if why:
         log(f"ERR: WIKI_EMBED_URL={url}: {why}.")
         log("  Page bodies are POSTed as embedding inputs; keep them on machines you control.")
@@ -468,7 +476,7 @@ def embed_url(allow_remote):
         log("  Or:     (b) pass --allow-remote-backend through retrieve.py, which forwards it here.")
         log(f"  Or:     (c) unset WIKI_EMBED_URL to fall back to {DEFAULT_EMBED_URL}.")
         sys.exit(EXIT_USAGE)
-    return url
+    return url, None
 
 
 def backend_alive(url):

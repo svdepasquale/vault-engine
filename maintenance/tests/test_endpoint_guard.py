@@ -52,7 +52,12 @@ def test_unresolvable_host_is_refused(guard, monkeypatch):
     def fail(*args, **kwargs):
         raise socket.gaierror(8, "nodename nor servname provided")
     monkeypatch.setattr(socket, "getaddrinfo", fail)
-    assert "does not resolve" in guard.check("http://typo-box:8080")
+    why = guard.check("http://typo-box:8080")
+    assert "does not resolve" in why
+    # a caller with something to fall back on can tell it from a refused address
+    assert isinstance(why, guard.Unresolved)
+    resolves_to(monkeypatch, "8.8.8.8")
+    assert not isinstance(guard.check("http://typo-box:8080"), guard.Unresolved)
 
 
 @pytest.mark.parametrize("url", ["ftp://127.0.0.1/x", "127.0.0.1:1234", "http://127.0.0.1:99999"])
