@@ -6,6 +6,8 @@ Findings:
 - dead_link: [[X]] target missing
 - frontmatter_missing: required fields absent (name, description, type)
 - frontmatter_invalid_type: type not in allowed set
+- frontmatter_unknown_status: a `status:` neither in LIVING_STATUSES nor in the stale set, so the page's chunks,
+  the dream and the consolidation list treat it as living, whatever the word means
 - duplicate_title: same file name (slug) in multiple pages
 - duplicate_address: same frontmatter `address:` on multiple pages
 - stale: updated > 90 days ago; skipped for status evergreen and for the statuses that already mark a page not current (archived, superseded, deprecated, closed, decommissioned, erased), index:false, folds/
@@ -70,6 +72,11 @@ BRIEF_SKIP = {"stale", "hot_oversize", "hub_lag"}
 # that already marks a page as no longer current (the same set as
 # scripts/contextual-prefix.py STALE_STATUSES).
 AGELESS_STATUSES = {"evergreen", "archived", "superseded", "deprecated", "closed", "decommissioned", "erased"}
+# The words for a page that is current, scripts/catalog.py LIVE_STATUSES among
+# them. Every other status is reported: a new word for "no longer current" is in
+# no script's stale set, so the page's chunks, the dream and the consolidation
+# list would go on treating it as living. Such a page takes a stale word above.
+LIVING_STATUSES = {"active", "current", "developing", "evaluated", "evergreen", "live", "mature", "snapshot", "stable"}
 # hot.md reaches the model whole through a SessionStart hook, and Claude Code
 # hands a hook's context over 10,000 characters to the model as a 2 KB preview
 # (2.1.310: 10,000 whole, 10,001 preview). Bytes track that limit, lines do not:
@@ -406,6 +413,9 @@ def main(brief: bool = False, only: set[str] | None = None):
             findings.append({"type": "frontmatter_missing", "path": rel, "missing": missing})
         if "type" in fm and fm["type"] not in ALLOWED_TYPES:
             findings.append({"type": "frontmatter_invalid_type", "path": rel, "value": fm["type"]})
+        status = (fm.get("status") or "").strip()
+        if status and status.lower() not in AGELESS_STATUSES | LIVING_STATUSES:
+            findings.append({"type": "frontmatter_unknown_status", "path": rel, "value": status})
 
     for s, ps in by_slug.items():
         if s == "_index":

@@ -226,6 +226,52 @@ def test_age_still_flags_an_active_page(lint_module, tmp_path, monkeypatch):
     assert [f["path"] for f in run(lint_module, monkeypatch) if f["type"] == "stale"] == ["entities/a.md"]
 
 
+def unknown_statuses(mod, monkeypatch) -> list[dict]:
+    found = [f for f in run(mod, monkeypatch) if f["type"] == "frontmatter_unknown_status"]
+    return sorted(found, key=lambda f: f["path"])
+
+
+def test_a_status_no_script_knows_is_reported(lint_module, tmp_path, monkeypatch):
+    # A new word for "no longer current" is in no script's stale set: no stale
+    # label in the page's chunks, a seed for the dream, a page to consolidate.
+    write(tmp_path / "entities/a.md", graph_page("a", fm="status: retired\n") + "[[b]]\n")
+    write(tmp_path / "entities/b.md", graph_page("b", fm="status: archived # since spring\n") + "[[a]]\n")
+    assert unknown_statuses(lint_module, monkeypatch) == [
+        {"type": "frontmatter_unknown_status", "path": f"entities/{n}.md", "value": v}
+        for n, v in (("a", "retired"), ("b", "archived # since spring"))]
+    # Said where it is written: the hooks' form reports it too.
+    assert "frontmatter_unknown_status: entities/a.md (value=retired)" in brief(lint_module, monkeypatch)
+
+
+@pytest.mark.parametrize("fm", [
+    "", "status:\n", 'status: "active"\n', "status: Archived\n",
+    *(f"status: {s}\n" for s in ("active", "current", "developing", "evaluated", "evergreen", "live", "mature",
+                                 "snapshot", "stable",
+                                 "archived", "superseded", "deprecated", "closed", "decommissioned", "erased")),
+])
+def test_a_known_or_absent_status_is_not_reported(lint_module, tmp_path, monkeypatch, fm):
+    write(tmp_path / "entities/a.md", graph_page("a", fm=fm))
+    assert unknown_statuses(lint_module, monkeypatch) == []
+
+
+def test_every_script_has_the_same_stale_statuses(lint_module, tmp_path, monkeypatch):
+    # Copied by hand rather than imported: two of the scripts run in hooks and load no sibling.
+    monkeypatch.setenv("WIKI_VAULT", str(tmp_path))
+    def load(rel):
+        path = SCRIPT.parent.parent / rel
+        spec = importlib.util.spec_from_file_location(path.stem.replace("-", "_"), path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    stale = load("scripts/contextual-prefix.py").STALE_STATUSES
+    assert load("maintenance/dream.py").DEAD == stale
+    assert load("maintenance/consolidation-due.py").STALE == stale
+    assert lint_module.NOT_CURRENT_STATUSES == stale
+    assert not stale & lint_module.LIVING_STATUSES
+    # catalog.py marks a page by its own list of live words: the lint must not report one of them.
+    assert load("scripts/catalog.py").LIVE_STATUSES - {""} <= lint_module.LIVING_STATUSES
+
+
 # --- hub_lag ---------------------------------------------------------------
 
 HUB_TODAY = __import__("datetime").date(2026, 3, 1)
