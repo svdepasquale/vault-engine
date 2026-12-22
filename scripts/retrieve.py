@@ -237,6 +237,9 @@ def main():
     bm25 = import_sibling("bm25_index", "bm25-index.py")
     reranker = import_sibling("rerank", "rerank.py")
 
+    # The query is known now and the embedder is most of the time a query takes:
+    # it runs while the index and the vector cache are parsed.
+    prefetched = None if args.no_rerank else reranker.prefetch_query(args.query)
     index = bm25.load_index()
     bm25_hits = bm25.query(args.query, top_k=args.bm25_top, idx=index)
     log(f"bm25: {len(bm25_hits)} hits")
@@ -271,6 +274,7 @@ def main():
             dense_pool={cid: d for cid, d in index["docs"].items() if d.get("input_hash")},
             dense_k=fill,
             make_candidate=lambda cid, path: build_candidate(cid, path, 0.0),
+            prefetched=prefetched,
         )
         # Derive strategy from first candidate's rerank_source
         first_src = (final[0].get("rerank_source") if final else "unknown")

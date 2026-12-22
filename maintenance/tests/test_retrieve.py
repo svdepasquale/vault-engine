@@ -1,5 +1,5 @@
-"""Pytest suite for scripts/retrieve.py: the fold prior (synthetic candidates)
-and the --no-rerank path (a small synthetic index)."""
+"""Pytest suite for scripts/retrieve.py: the fold prior (synthetic candidates),
+the --no-rerank path (a small synthetic index) and when the embedder starts."""
 from __future__ import annotations
 
 import importlib.util
@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -108,3 +109,29 @@ def test_without_an_index_it_names_the_build_command(tmp_path, flag):
     assert out.returncode == 10                                  # the old flag still parses
     assert "contextual-prefix.py --all && python3 scripts/bm25-index.py build" in out.stderr
     assert "setup-retrieve" not in out.stderr
+
+
+@pytest.mark.parametrize("extra, order", [
+    ([], ["prefetch", "load_index", "rerank with the prefetch"]),
+    (["--no-rerank"], ["load_index"]),
+])
+def test_the_embedder_starts_before_the_index_is_parsed(monkeypatch, tmp_path, capsys, extra, order):
+    mod = load(monkeypatch, tmp_path)
+    mod.CHUNKS_DIR.mkdir(parents=True)
+    (mod.CHUNKS_DIR / "c-000001").mkdir()
+    mod.BM25_INDEX.parent.mkdir()
+    mod.BM25_INDEX.write_text("{}", encoding="utf-8")
+    steps = []
+
+    def rerank(query, candidates, prefetched=None, **kwargs):
+        steps.append(f"rerank with {prefetched}")
+        return candidates
+
+    bm25 = types.SimpleNamespace(load_index=lambda: steps.append("load_index") or {"docs": {}},
+                                 query=lambda q, top_k, idx: [])
+    reranker = types.SimpleNamespace(prefetch_query=lambda q: steps.append("prefetch") or "the prefetch",
+                                     rerank=rerank)
+    monkeypatch.setattr(mod, "import_sibling", lambda name, filename: {"rerank": reranker}.get(name, bm25))
+    monkeypatch.setattr(sys, "argv", ["retrieve.py", "where is it", *extra])
+    assert mod.main() == 0
+    assert steps == order

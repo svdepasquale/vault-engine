@@ -582,3 +582,71 @@ def test_an_embedding_url_the_guard_refuses_still_stops_the_run(monkeypatch, tmp
     with pytest.raises(SystemExit) as stop:
         mod.rerank("q", [{"path": "a"}], top_k=None)
     assert stop.value.code == mod.EXIT_USAGE
+
+
+def prefetching(monkeypatch, tmp_path, name):
+    """(module, chunks by path, every batch sent) with a query vector of [1, 0]
+    and one per chunk, which moves with the batch it is in; the stub raises what a
+    chunk's or the query's text names."""
+    root = tmp_path / name
+    root.mkdir()
+    monkeypatch.delenv("WIKI_EMBED_URL", raising=False)
+    mod = embedder(monkeypatch, root)
+    gguf = root / "models" / mod.LOCAL_GGUF[QWEN]
+    gguf.parent.mkdir(parents=True)
+    gguf.write_bytes(b"")
+    chunks = {"a": {"contextualized_text": "chunk a"}, "b": {"contextualized_text": "chunk b"}}
+    vecs = {"chunk a": [0.0, 1.0], "chunk b": [1.0, 0.0]}
+    sent = []
+
+    def run(model, texts):
+        sent.append(texts)
+        for t in texts:
+            if "hang" in t:
+                raise timed_out()
+            if "bad" in t:
+                raise RuntimeError("1 zero or non-finite vector(s)")
+        return [[v + 0.01 * len(texts) for v in vecs[t]] if t in vecs else [1.0, 0.0] for t in texts]
+
+    monkeypatch.setattr(mod, "_run_llama_embedding", run)
+    monkeypatch.setattr(mod, "load_chunk", lambda path: chunks.get(path))
+    return mod, chunks, sent
+
+
+def ranked(mod, query, prefetched):
+    out = mod.rerank(query, [{"path": "a"}, {"path": "b"}], top_k=None, prefetched=prefetched)
+    return [(c["path"], c["rerank_score"], c["rerank_source"]) for c in out]
+
+
+@pytest.mark.parametrize("query, a_text", [
+    ("where", "chunk a"),
+    ("where", "a bad chunk"),                               # costs its own vector
+    ("bad query", "chunk a"),                               # no query vector: BM25 order
+    ("hang", "chunk a"),                                    # a hung backend: the same, after one run
+])
+@pytest.mark.parametrize("cached", ["", "a", "b", "ab"])
+def test_a_prefetched_query_changes_no_ranking(monkeypatch, tmp_path, query, a_text, cached):
+    results = []
+    for name in ("without", "with"):
+        mod, chunks, sent = prefetching(monkeypatch, tmp_path, name)
+        chunks["a"]["contextualized_text"] = a_text
+        vec = {"a": [0.0, 1.0], "b": [1.0, 0.0]}
+        mod.save_cache({f"{mod.LOCAL_TAG}{QWEN}:{mod.EMBED_SCHEME}:{mod.input_hash(chunks[p])}": vec[p]
+                        for p in cached})
+        prefetched = mod.prefetch_query(query) if name == "with" else None
+        results.append((ranked(mod, query, prefetched), mod.load_cache()[0]))
+        if name == "with":
+            assert len(sent[0]) == 1 and sent[0][0].endswith(f"Query: {query}")
+            if cached == "ab":
+                assert len(sent) == 1                               # nothing left to embed
+    assert results[0] == results[1]
+
+
+def test_the_query_is_prefetched_only_for_the_local_backend(monkeypatch, tmp_path):
+    mod, _, sent = prefetching(monkeypatch, tmp_path, "local")
+    assert list(mod.prefetch_query("where")) == [QWEN]
+    monkeypatch.setenv("WIKI_EMBED_URL", "http://127.0.0.1:9")   # the HTTP backend was asked for
+    assert mod.prefetch_query("where") is None
+    monkeypatch.delenv("WIKI_EMBED_URL")
+    monkeypatch.setattr(mod, "GGUF_DIRS", [tmp_path / "nowhere"])
+    assert mod.prefetch_query("where") is None

@@ -420,6 +420,24 @@ def local_embed_batch(model, texts):
     return out
 
 
+def prefetch_query(query):
+    """Start embedding the query on the local backend: {model: Future of its
+    local_embed_batch}, or None when that backend will not serve it.
+
+    For a caller that knows the query before it has the candidates: the embedder
+    is most of a query's time, and it can run while the index and the cache are
+    parsed. rerank() takes the result as `prefetched`. A failure waits in the
+    Future and is handled there, like one of a run started later.
+    """
+    models = [] if os.environ.get("WIKI_EMBED_URL") else local_models()
+    if not models:
+        return None
+    pool = ThreadPoolExecutor(max_workers=len(models))
+    started = {m: pool.submit(local_embed_batch, m, [prefix_scheme(m)[0] + query]) for m in models}
+    pool.shutdown(wait=False)
+    return started
+
+
 def pick_backend(allow_remote):
     """(kind, active_models, url): kind is 'local', 'http' or None."""
     if not os.environ.get("WIKI_EMBED_URL"):
@@ -642,7 +660,7 @@ def dense_pick(q_vecs, cache, tag, pool, have, k):
 
 
 def rerank(query, candidates, top_k=5, allow_remote=False,
-           dense_pool=None, dense_k=0, make_candidate=None):
+           dense_pool=None, dense_k=0, make_candidate=None, prefetched=None):
     """Returns candidates list, possibly truncated to top_k, with rerank_score added.
     Falls back to input-order if the backend is unavailable (still adds rerank_source: 'noop').
 
@@ -652,6 +670,8 @@ def rerank(query, candidates, top_k=5, allow_remote=False,
     page in front of the rerank when the query shares no word with it (an
     Italian question about an English page). Only already-cached vectors take
     part, so this costs dot products, not embedding runs.
+
+    prefetched is prefetch_query()'s result for this same query.
     """
     if not candidates:
         return []
@@ -704,7 +724,13 @@ def rerank(query, candidates, top_k=5, allow_remote=False,
     def run_job(model):
         texts, _ = jobs[model]
         if kind == "local":
-            vecs = local_embed_batch(model, texts)
+            vecs = prefetched[model].result() if model in (prefetched or {}) else None
+            # Chunks to embed: the whole batch runs, the query with it. What a text
+            # is batched with moves its vector a little (scores by up to 0.01), so
+            # the chunks alone would not give the vectors a run without the
+            # prefetch does, and leaving the query out saves no time.
+            if vecs is None or texts[1:]:
+                vecs = local_embed_batch(model, texts)
         else:
             vecs = [embed_one(url, model, texts[0])]
             for t in texts[1:]:
