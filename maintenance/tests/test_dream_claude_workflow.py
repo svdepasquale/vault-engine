@@ -1,5 +1,6 @@
-"""dream-claude.workflow.js under a stub Workflow runtime (node): a gate stage
-that throws must leave its candidate in errored, not drop it silently."""
+"""dream-claude.workflow.js under a stub Workflow runtime (node): an agent that
+dies or throws, or a triage answer that points nowhere, must show in the result
+and the log, never drop an idea silently or end the run without one."""
 from __future__ import annotations
 import json, shutil, subprocess
 from pathlib import Path
@@ -10,10 +11,12 @@ SCRIPT = Path(__file__).resolve().parent.parent / "dream-claude.workflow.js"
 NODE = shutil.which("node")
 
 # agent() answers each label with the smallest object its schema requires, throws
-# for the dead label, and refutes at premises:c1 when refute is set; pipeline()
-# runs the gates in order and turns a throwing item into null.
+# for the dead label, returns null for the `silent` one, and refutes at premises:c1
+# when refute is set; `kept` replaces triage's answer; pipeline() runs the gates in
+# order and turns a throwing item into null.
 HARNESS = r"""
-const [script, argsJson, dead, refute] = process.argv.slice(1)
+const [script, argsJson, dead, refute, optsJson] = process.argv.slice(1)
+const opts = JSON.parse(optsJson), logs = []
 const src = require('fs').readFileSync(script, 'utf8').replace(/^export const meta/m, 'const meta')
 const idea = { title: 't', kind: 'fix', pages: [], idea: 'i', first_step: 'f', value: 'v',
                premises: [], checked: {} }
@@ -21,9 +24,12 @@ const prompts = {}
 const agent = async (p, o) => {
   prompts[o.label] = p
   if (o.label === dead) throw new Error('budget exhausted')
+  if (o.label === opts.silent) return null
+  if (o.label === 'seeds') return { pairs: [{ page_a: 'wiki/a.md', page_b: 'wiki/b.md' }] }
   if (o.label.startsWith('bridge') || ['open-threads', 'recurring-failures', 'simplification', 'reuse'].includes(o.label))
     return { ideas: [idea] }
-  if (o.label === 'triage') return { kept: [{ id: 'c1', index: 0 }, { id: 'c2', index: 1 }], dropped: [] }
+  if (o.label === 'triage')
+    return { kept: opts.kept || [{ id: 'c1', index: 0 }, { id: 'c2', index: 1 }], dropped: [] }
   if (o.label === 'synthesis') return { ranked: [{ id: 'c1', title: 't', pitch: 'p', first_step: 'f', evidence: 'e', benefit: 'b', cost: 'c' }] }
   if (refute === '1' && o.label === 'premises:c1')
     return { pass: false, reason: 'stale', evidence: [{ path: 'wiki/a.md', quote: 'q' }] }
@@ -37,18 +43,19 @@ const pipeline = (items, ...stages) => Promise.all(items.map(async (it, i) => {
 const parallel = (th) => Promise.all(th.map(t => t().catch(() => null)))
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 new AsyncFunction('agent', 'pipeline', 'parallel', 'phase', 'log', 'args', src)(
-  agent, pipeline, parallel, () => {}, () => {}, JSON.parse(argsJson))
+  agent, pipeline, parallel, () => {}, m => logs.push(m), JSON.parse(argsJson))
   .then(r => console.log(JSON.stringify({ candidates: r.candidates.length,
     survivors: r.survivors.map(s => s.c.id), refuted: r.refuted, errored: r.errored,
-    shortlist: r.shortlist, prompts })))
+    shortlist: r.shortlist, error: r.error, dropped: r.dropped, generated: r.generated.length, logs, prompts })))
 """
 
 ARGS = {"vault": "/v", "engine": "/e",
         "pairs": [{"page_a": "wiki/a.md", "page_b": "wiki/b.md"}]}
 
 
-def run(dead, refute="0", **extra):
-    r = subprocess.run([NODE, "-e", HARNESS, str(SCRIPT), json.dumps({**ARGS, **extra}), dead, refute],
+def run(dead, refute="0", opts=None, **extra):
+    r = subprocess.run([NODE, "-e", HARNESS, str(SCRIPT), json.dumps({**ARGS, **extra}), dead, refute,
+                        json.dumps(opts or {})],
                        capture_output=True, text=True, check=False)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
@@ -71,6 +78,49 @@ def test_throwing_gate_reports_the_candidate_even_when_another_is_refuted():
     assert [(x["id"], x["gate"]) for x in out["refuted"]] == [("c1", "premises")]
     assert [(e["id"], e["gate"]) for e in out["errored"]] == [("c2", "threw")]
     assert out["shortlist"] is None
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+@pytest.mark.parametrize("how", ["silent", "throws"])
+def test_a_dead_synthesis_is_named_and_the_survivors_come_back(how):
+    out = run("synthesis") if how == "throws" else run("none", opts={"silent": "synthesis"})
+    assert out["error"] == "synthesis"
+    assert out["survivors"] == ["c1", "c2"] and out["shortlist"] is None
+    assert "synthesis agent died" in out["logs"][-1] and "resume" in out["logs"][-1]
+    assert any("budget exhausted" in m for m in out["logs"]) == (how == "throws")
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+@pytest.mark.parametrize("how", ["silent", "throws"])
+@pytest.mark.parametrize("label, extra, generated", [("seeds", {"pairs": []}, 0), ("triage", {}, 5)])
+def test_a_dead_seeds_or_triage_agent_returns_what_there_is(label, extra, generated, how):
+    out = run(label, **extra) if how == "throws" else run("none", opts={"silent": label}, **extra)
+    assert (out["error"], out["generated"], out["candidates"]) == (label, generated, 0)
+    assert f"{label} agent died" in out["logs"][-1]
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_run_that_ends_well_or_with_no_survivor_carries_no_error():
+    assert "error" not in run("none")
+    out = run("value:c2", refute="1")
+    assert out["survivors"] == [] and "error" not in out
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_kept_idea_with_an_index_that_does_not_exist_lands_in_dropped():
+    merged = {"title": "m", "kind": "fix", "pages": [], "idea": "i", "first_step": "f", "value": "v",
+              "premises": [], "checked": {}}
+    out = run("none", opts={"kept": [{"id": "c1", "index": 0}, {"id": "c2", "index": 99}, {"id": "c3", "index": -1},
+                                     {"id": "c4", "index": 99, "merged_idea": merged}]})
+    assert out["survivors"] == ["c1", "c4"]          # a merged idea carries its own text
+    assert [(d["title"], d["reason"]) for d in out["dropped"]] == [
+        ("c2", "triage returned index 99, which does not exist"),
+        ("c3", "triage returned index -1, which does not exist")]
+    assert any("c2, c3" in m for m in out["logs"])
+    assert "triage: 2 kept, 2 dropped (cap 8)" in out["logs"]
+    # None left: the run ends there, and still says where they went.
+    out = run("none", opts={"kept": [{"id": "c1", "index": 99}]})
+    assert out["candidates"] == 0 and [d["title"] for d in out["dropped"]] == ["c1"]
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")

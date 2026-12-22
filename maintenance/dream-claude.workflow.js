@@ -93,12 +93,20 @@ const IDEA_SCHEMA = { type: 'object', properties: { ideas: { type: 'array', item
 
 const OUTPUT_RULES = `Return at most 3 ideas — fewer is better than weak ones, and an empty list is a valid answer. For each idea: title (max 90 chars), kind, the wiki pages it touches, the idea in 2-4 sentences, ONE concrete first step, why it is worth it for this one person (value), the premises it rests on — each with the file path and a verbatim quote you read in the live file — and, under "checked", one line per failure class saying what you checked and where (e.g. "decision: dotfiles.md, no decision against it"). Write in English.`
 
+// A lone agent() that throws (a spent budget) would end the run with nothing: it
+// counts as a dead one, and the caller's null branch returns what there is.
+async function single(prompt, opts) {
+  try { return await agent(prompt, opts) } catch (e) {
+    log(`${opts.label} agent threw: ${e.message || e}`)
+    return null
+  }
+}
 function chunk(arr, n) { const out = []; for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n)); return out }
 
 phase('Seeds')
 let pairs = A.pairs
 if (!pairs || !pairs.length) {
-  const got = await agent(`${COMMON}\n\nRun \`cd ${VAULT} && WIKI_VAULT=${VAULT} python3 ${ENGINE}/maintenance/dream.py --dry --pairs ${A.pairCount || 8}\` (it only prints, no model is called) and return the page pairs it lists: the two wiki/ paths on each line after the cosine.`, {
+  const got = await single(`${COMMON}\n\nRun \`cd ${VAULT} && WIKI_VAULT=${VAULT} python3 ${ENGINE}/maintenance/dream.py --dry --pairs ${A.pairCount || 8}\` (it only prints, no model is called) and return the page pairs it lists: the two wiki/ paths on each line after the cosine.`, {
     label: 'seeds', phase: 'Seeds',
     schema: { type: 'object', properties: { pairs: { type: 'array', items: { type: 'object', properties: { page_a: { type: 'string' }, page_b: { type: 'string' } }, required: ['page_a', 'page_b'] } } }, required: ['pairs'] },
   })
@@ -138,7 +146,7 @@ phase('Triage')
 let candidates = []
 let dropped = []
 if (generated.length) {
-  const tri = await agent(`${COMMON}\n\n${CLASSES}\n\nTRIAGE. Below are ${generated.length} ideas from independent generators (JSON). Merge duplicates and near-duplicates (keep the best-evidenced version and list what was merged), drop any that repeats a judged idea or a pending item listed above, and keep at most ${MAX}: the ones most likely to survive a skeptical review of premises, novelty and value. Do not verify deeply here; judge from the text plus a quick look at a page if needed. Return each kept idea as its index in the list below plus an id c1, c2, ...; give a full merged idea ONLY when you merged several (with their indexes in merged_from) — do not copy unmerged ideas. Return every dropped idea with a one-line reason.\n\nIDEAS (index: idea):\n${generated.map((g, i) => i + ': ' + JSON.stringify(g)).join('\n')}`, {
+  const tri = await single(`${COMMON}\n\n${CLASSES}\n\nTRIAGE. Below are ${generated.length} ideas from independent generators (JSON). Merge duplicates and near-duplicates (keep the best-evidenced version and list what was merged), drop any that repeats a judged idea or a pending item listed above, and keep at most ${MAX}: the ones most likely to survive a skeptical review of premises, novelty and value. Do not verify deeply here; judge from the text plus a quick look at a page if needed. Return each kept idea as its index in the list below plus an id c1, c2, ...; give a full merged idea ONLY when you merged several (with their indexes in merged_from) — do not copy unmerged ideas. Return every dropped idea with a one-line reason.\n\nIDEAS (index: idea):\n${generated.map((g, i) => i + ': ' + JSON.stringify(g)).join('\n')}`, {
     label: 'triage', phase: 'Triage',
     schema: {
       type: 'object',
@@ -155,14 +163,18 @@ if (generated.length) {
     log('triage agent died (quota or API error): nothing verified — resume the run')
     return { error: 'triage', generated, deadGenerators, candidates: [], dropped: [], verified: [], survivors: [], refuted: [], errored: [], shortlist: null }
   }
-  const kept = (tri.kept || [])
-    .map(k => ({ id: k.id, idea: k.merged_idea || generated[k.index], merged_from: k.merged_from || [] }))
-    .filter(k => k.idea)
+  const kept = [], lost = []
+  for (const k of tri.kept || []) {
+    const idea = k.merged_idea || generated[k.index]
+    if (idea) kept.push({ id: k.id, idea, merged_from: k.merged_from || [] })
+    else lost.push({ title: k.id, reason: `triage returned index ${k.index}, which does not exist` })
+  }
+  if (lost.length) log(`triage kept ideas that do not exist, listed as dropped: ${lost.map(k => k.title).join(', ')}`)
   // maxCandidates is the cost lever (each candidate costs up to 3 gate agents):
   // enforced here and by the schema's maxItems, not only asked for in the prompt.
   if (kept.length > MAX) log(`triage kept ${kept.length}, over the cap: verifying the first ${MAX}`)
   candidates = kept.slice(0, MAX)
-  dropped = tri.dropped || []
+  dropped = (tri.dropped || []).concat(lost)
 }
 log(`triage: ${candidates.length} kept, ${dropped.length} dropped (cap ${MAX})`)
 if (!candidates.length) {
@@ -214,7 +226,7 @@ log(`verify: ${survivors.length} survived all three gates, ${refuted.length} ref
 phase('Synthesize')
 let shortlist = null
 if (survivors.length) {
-  shortlist = await agent(`${COMMON}\n\nSYNTHESIS. These ideas survived three skeptical gates (premises, value, novelty/decisions). Rank them by value for the user, best first. For each: a one-line pitch, the first step, the evidence (path + quote) that matters most, the expected benefit, the cost, and anything the user must decide. English. Do not add ideas.\n\nSURVIVORS:\n${JSON.stringify(survivors.map(s => ({ id: s.c.id, idea: s.c.idea, gates: s.gates })))}`, {
+  shortlist = await single(`${COMMON}\n\nSYNTHESIS. These ideas survived three skeptical gates (premises, value, novelty/decisions). Rank them by value for the user, best first. For each: a one-line pitch, the first step, the evidence (path + quote) that matters most, the expected benefit, the cost, and anything the user must decide. English. Do not add ideas.\n\nSURVIVORS:\n${JSON.stringify(survivors.map(s => ({ id: s.c.id, idea: s.c.idea, gates: s.gates })))}`, {
     label: 'synthesis', phase: 'Synthesize',
     schema: {
       type: 'object',
@@ -228,4 +240,9 @@ if (survivors.length) {
     },
   })
 }
-return { generated, deadGenerators, candidates, dropped, verified: done, survivors, refuted, errored, shortlist }
+const result = { generated, deadGenerators, candidates, dropped, verified: done, survivors, refuted, errored, shortlist }
+if (survivors.length && !shortlist) {
+  log('synthesis agent died (quota or API error): the survivors are not ranked — resume the run')
+  return Object.assign({ error: 'synthesis' }, result)
+}
+return result
