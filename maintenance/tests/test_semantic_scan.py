@@ -1,6 +1,6 @@
-"""Pytest suite for semantic-scan.py — --dump's output, the round's date stamp, and
-how a passage is joined to its neighbouring chunks. Pair selection reads the
-vault's embed cache and the judge is a model call; neither is exercised here.
+"""Pytest suite for semantic-scan.py — pair selection over a synthetic embed cache,
+--dump's output, the round's date stamp, how a passage is joined to its neighbouring
+chunks, and a judge that fails. The judge itself is a model call, not exercised here.
 
 Run: <engine>/maintenance/run-tests.sh
 """
@@ -46,6 +46,35 @@ def test_dump_writes_the_pairs_and_leaves_the_round_undated(tmp_path, monkeypatc
     # The round is dated at its end (--stamp), not when its pairs are written out.
     assert not (tmp_path / ".vault-meta" / "last-learning").exists()
     assert not (tmp_path / "wiki" / ".lint" / ".last-learning").exists()   # the old untracked stamp
+
+
+def test_pairs_are_the_closest_passages_of_two_different_pages(tmp_path, monkeypatch):
+    (tmp_path / "wiki").mkdir()
+    scan = load(monkeypatch, tmp_path)
+    cache = {}
+    def chunk(page, n, vector):
+        d = {"page_path": f"wiki/{page}.md", "chunk_index": n, "raw_text": f"{page} {n}",
+             "contextualized_text": f"{page} {n}"}
+        path = tmp_path / ".vault-meta" / "chunks" / page / f"chunk-{n:03d}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(d), encoding="utf-8")
+        if vector:
+            cache[scan.QKEY + scan._rerank.input_hash(d)] = vector
+    chunk("alpha", 0, [3.0, 4.0, 0.0])      # not unit length: the cosine is taken on normalized vectors
+    chunk("alpha", 1, [3.0, 4.0, 0.0])      # the same page: no pair with its own passages
+    chunk("beta", 0, [4.0, 3.0, 0.0])
+    chunk("beta", 1, [0.0, 5.0, 0.0])       # the same two pages, less close: the first pair stands
+    chunk("gamma", 0, [0.0, 1.0, 1.0])
+    chunk("delta", 0, None)                 # no vector yet
+    scan.CACHE.write_text(json.dumps(cache), encoding="utf-8")
+
+    def found(limit, floor):
+        return [(round(s, 6), a, da["_id"], b, db["_id"]) for s, a, da, b, db in scan.load_pairs(limit, floor)]
+
+    first = (0.96, "wiki/alpha.md", "alpha/chunk-000", "wiki/beta.md", "beta/chunk-000")
+    assert found(10, 0.7) == [first, (0.707107, "wiki/beta.md", "beta/chunk-001", "wiki/gamma.md", "gamma/chunk-000")]
+    assert [p[0] for p in found(10, 0.5)] == [0.96, 0.707107, 0.565685]
+    assert found(1, 0.5) == [first]
 
 
 def test_a_link_in_a_table_row_counts_as_a_link(tmp_path, monkeypatch):
