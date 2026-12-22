@@ -50,4 +50,4 @@ Invoking `/vault-rounds dream` (or `all`) is the user's explicit go for the mult
 
 ## Close
 
-One line per round: done (what changed, with the commits), nothing to do, or not done (why). Then push; the vault has a standing push grant.
+One line per round: done (what changed, with the commits), nothing to do, or not done (why). Then push (the vault has a standing push grant) with the checked command in `~/.claude/CLAUDE.md` §Wiki write discipline, never a bare `git push`: its `wiki-lint.py --check-commit` stops a commit where two pages carry one address. If other sessions have dirty files, leave the push to the SessionEnd hook.
