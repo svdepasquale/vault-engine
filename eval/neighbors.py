@@ -23,7 +23,8 @@ Usage:
 
 Read-only: it never writes to the vault. The vault is WIKI_VAULT (default
 ~/projects/knowledge-vault); it prints the BM25 index's content hash before and
-after, the same hash run-eval.py prints, so a rebuild mid-run shows.
+after, the same hash run-eval.py prints, so a rebuild mid-run shows, and what
+ranked the chunks, with a WARN when a query fell back to BM25 order.
 """
 import argparse
 import hashlib
@@ -31,6 +32,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -93,10 +95,11 @@ def analyse(item, pages):
                          cwd=VAULT, capture_output=True, text=True, timeout=180)
     if out.returncode != 0:
         return {"q": item["q"], "case": f"retrieve failed (exit {out.returncode})"}
-    cands = json.loads(out.stdout)["candidates"]
+    answered = json.loads(out.stdout)
+    cands = answered["candidates"]
     markers = [norm(m) for m in item["current"]]
     labels = "".join("C" if any(m in norm(c.get("text", "")) for m in markers) else "-" for c in cands)
-    row = {"q": item["q"], "labels": labels}
+    row = {"q": item["q"], "labels": labels, "strategy": answered.get("strategy", "unknown")}
     if "C" in labels:
         row["case"] = "answer in window"
         return row
@@ -140,7 +143,17 @@ def main():
         items = [i for i in json.loads(path.read_text(encoding="utf-8")) if i.get("current")]
         report[path.name] = [analyse(i, pages) for i in items]
     after = index_sha()
-    print(f"index {before} -> {after}" + ("   WARN: rebuilt during the run" if before != after else ""))
+    strategies = sorted({r["strategy"] for rows in report.values() for r in rows if "strategy" in r})
+    print(f"index {before} -> {after}" + ("   WARN: rebuilt during the run" if before != after else "")
+          + f"   strategy={', '.join(strategies) or 'none'}")
+    # "unknown" is a query with no BM25 hit: nothing was ranked, by any strategy.
+    ranked = [s for s in strategies if not s.endswith("unknown")]
+    if any("noop" in s for s in ranked):
+        print("WARN: queries came back in BM25 order, without the embedding rerank: "
+              "not comparable with a hybrid run", file=sys.stderr)
+    elif len(ranked) > 1:
+        print("WARN: more than one strategy ranked these queries: they are not one measurement",
+              file=sys.stderr)
     for name, rows in report.items():
         wrong = [r for r in rows if r["case"] == "right page, wrong chunk"]
         miss = [r for r in rows if r["case"] == "page miss"]
