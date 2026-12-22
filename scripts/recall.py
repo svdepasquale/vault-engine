@@ -66,6 +66,8 @@ ELISION_RE = re.compile(
     r"\b(l|un|dell|all|nell|dall|sull|quell|quest|c|d|s|m|t|v|n|po|qual|com|dov|anch)-(?=\w)",
     re.IGNORECASE)
 WORD_RE = re.compile(r"[\wÀ-ÿ][\wÀ-ÿ'\-]{3,}", re.UNICODE)
+HEADING_RE = re.compile(r"#{1,6} ")
+FENCE_RE = re.compile(r"\s*(?:`{3,}|~{3,})([^`]*)$")     # group 1: the language, empty on a closing fence
 
 
 def is_trivial(prompt):
@@ -120,25 +122,54 @@ def feature(cand, which=None):
 
 
 def excerpt(text, prompt):
-    """The line of the chunk sharing most words with the prompt, trimmed."""
+    """The line of the chunk sharing most words with the prompt, trimmed, and its index."""
     words = {w.lower() for w in WORD_RE.findall(prompt)}
-    best, best_n = "", -1
-    for line in text.splitlines():
+    best, best_n, at = "", -1, 0
+    for i, line in enumerate(text.splitlines()):
         line = line.strip().lstrip("#>-*| ").strip()
         if len(line) < 25:
             continue
         n = len(words & {w.lower() for w in WORD_RE.findall(line)})
         if n > best_n:
-            best, best_n = line, n
+            best, best_n, at = line, n, i
     best = re.sub(r"\s+", " ", best.replace("**", "").replace("`", ""))
-    return best[:EXCERPT_CHARS].rstrip() + ("…" if len(best) > EXCERPT_CHARS else "")
+    return best[:EXCERPT_CHARS].rstrip() + ("…" if len(best) > EXCERPT_CHARS else ""), at
 
 
-def section(text):
-    for line in text.splitlines():
-        if line.startswith("#"):
-            return line.lstrip("#").strip()
-    return ""
+def section(text, at):
+    """The nearest heading at or above line `at` of the chunk, "" when there is none.
+
+    Chunks are cut by size: one often starts mid-section, with the heading of the
+    next section further down, and the part above it carries no heading here.
+    A `# comment` in a code block is not a heading. A chunk may also start inside
+    a block, whose closing fence then comes first; a fence that names a language
+    always opens one, which settles it. With none and an odd count either side
+    may be the code, so a heading counts only when both readings give it.
+    """
+    lines = text.splitlines()
+    fences = [m.group(1).strip() for m in map(FENCE_RE.match, lines) if m]
+    opener = next((k for k, lang in enumerate(fences) if lang), None)
+    if opener is not None:
+        starts = (opener % 2 == 1,)
+    else:
+        starts = (False, True) if len(fences) % 2 else (False,)
+    found = set()
+    for in_code in starts:
+        head = ""
+        for line in lines[:at + 1]:
+            if FENCE_RE.match(line):
+                in_code = not in_code
+            elif not in_code and HEADING_RE.match(line):
+                head = line.lstrip("#").strip()
+        found.add(head)
+    return found.pop() if len(found) == 1 else ""
+
+
+def pointer(cand, prompt):
+    """What render() prints for one candidate."""
+    text = cand.get("text", "")
+    line, at = excerpt(text, prompt)
+    return {"page": cand["page"], "section": section(text, at), "excerpt": line}
 
 
 def pick(result, threshold, which=None):
@@ -170,10 +201,7 @@ def decide(prompt, threshold=THRESHOLD):
     top = max((feature(c) or 0 for c in cands), default=0)
     picks = pick(result, threshold)
     return {"action": "inject" if picks else "none", "top": round(top, 4),
-            "pointers": [{"page": c["page"], "feature": round(feature(c), 4),
-                          "section": section(c.get("text", "")),
-                          "excerpt": excerpt(c.get("text", ""), prompt)}
-                         for c in picks]}
+            "pointers": [{**pointer(c, prompt), "feature": round(feature(c), 4)} for c in picks]}
 
 
 def render(decision):
@@ -291,9 +319,7 @@ def evaluate(gold_path, cache_path=None):
                 pages = {c["page"] for c in picks}
                 if picks:
                     n_inj += 1
-                    ctx += len(render({"pointers": [{"page": c["page"], "section": section(c.get("text", "")),
-                                                     "excerpt": excerpt(c.get("text", ""), item["prompt"])}
-                                                    for c in picks]}))
+                    ctx += len(render({"pointers": [pointer(c, item["prompt"]) for c in picks]}))
                 if item["kind"] == "positive":
                     if not picks:
                         silent += 1
