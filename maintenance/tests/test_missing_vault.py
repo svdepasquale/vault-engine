@@ -36,6 +36,14 @@ COMMANDS = {
     "semantic-scan --dry": ([sys.executable, str(ENGINE / "maintenance" / "semantic-scan.py"), "--dry"], 2, False),
     "dream --dry": ([sys.executable, str(ENGINE / "maintenance" / "dream.py"), "--dry"], 2, False),
     "semantic-scan --stamp": ([sys.executable, str(ENGINE / "maintenance" / "semantic-scan.py"), "--stamp"], 4, True),
+    # These report: a wrong path must not read as a clean vault.
+    "consolidation-due": ([sys.executable, str(ENGINE / "maintenance" / "consolidation-due.py")], 4, True),
+    "consolidation-due --write": (
+        [sys.executable, str(ENGINE / "maintenance" / "consolidation-due.py"), "--write"], 4, True),
+    "wiki-lint": ([sys.executable, str(ENGINE / "maintenance" / "wiki-lint.py")], 4, True),
+    "wiki-lint --brief --only": (
+        [sys.executable, str(ENGINE / "maintenance" / "wiki-lint.py"), "--brief", "--only", "a.md"], 4, True),
+    "fm-validate": ([sys.executable, str(ENGINE / "maintenance" / "fm-validate.py")], 4, True),
 }
 
 
@@ -50,6 +58,7 @@ def test_a_wrong_vault_path_fails_and_creates_nothing(tmp_path, name, where):
         vault.mkdir()                     # an existing folder with no wiki/ in it
     out = run(cmd, vault)
     assert out.returncode == code, out.stderr
+    assert out.stdout == ""
     if names_env:
         assert "WIKI_VAULT" in out.stderr
     if where == "absent":

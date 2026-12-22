@@ -29,7 +29,8 @@ Usage:
   fm-validate.py [PATH ...]   pages, absolute or relative to the vault
                               (default: every page under wiki/)
   fm-validate.py --json ...   one JSON object per finding
-Exit: 0 clean, 1 findings, 2 a path that is not a file.
+Exit: 0 clean, 1 findings, 2 a path that is not a file, 4 no vault at WIKI_VAULT
+(no wiki/ directory there; checked only when no PATH is given).
 """
 import argparse
 import datetime
@@ -169,6 +170,10 @@ def main(argv=None):
             print(f"not a file: {', '.join(missing)}", file=sys.stderr)
             return 2
     else:
+        # A mistyped WIKI_VAULT must fail, not read as a clean vault.
+        if not (VAULT_ROOT / "wiki").is_dir():
+            print(f"ERR: no vault at {VAULT_ROOT} (no wiki/ directory). Check WIKI_VAULT.", file=sys.stderr)
+            return 4
         pages = sorted(p for p in (VAULT_ROOT / "wiki").rglob("*.md") if ".lint" not in p.parts)
 
     findings = []

@@ -26,6 +26,7 @@ Usage:
   consolidation-due.py            print the due pages as a table
   consolidation-due.py --write    also (re)write .git/wiki-consolidate.due
   consolidation-due.py --all      print every scanned page with its signals
+Exit: 0, or 4 with no vault at WIKI_VAULT (no wiki/ directory there).
 """
 import os
 import re
@@ -109,6 +110,10 @@ def score(r):
 
 def main():
     args = set(sys.argv[1:])
+    # A mistyped WIKI_VAULT must fail, not read as "nothing due".
+    if not (VAULT / "wiki").is_dir():
+        print(f"ERR: no vault at {VAULT} (no wiki/ directory). Check WIKI_VAULT.", file=sys.stderr)
+        return 4
     rows = scan()
     due = sorted((r for r in rows if r["reason"]), key=score, reverse=True)
     shown = sorted(rows, key=score, reverse=True) if "--all" in args else due
@@ -121,7 +126,8 @@ def main():
         DUE_FILE.write_text("".join(
             f"{r['page']}\t{r['kb']:.0f}\t{r['dated']}\t{r['struck']}\t{r['reason']}\n" for r in due),
             encoding="utf-8")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

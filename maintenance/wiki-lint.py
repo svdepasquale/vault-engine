@@ -26,6 +26,7 @@ hot_oversize, hub_lag), nothing when there are none: the form a
 session-start hook can show as is. `--brief --only PAGE...` keeps the findings
 that involve those pages (as path, referrer or declaring page; `wiki/` prefix
 optional): the form a hook uses for the pages a session just changed.
+Exits 4 with no vault at WIKI_VAULT (no wiki/ directory there).
 """
 from __future__ import annotations
 import os
@@ -347,7 +348,11 @@ def check_commit(oid: str):
     print("ok " + oid)
 
 
-def main(brief: bool = False, only: set[str] | None = None):
+def main(brief: bool = False, only: set[str] | None = None) -> int:
+    # A mistyped WIKI_VAULT must fail, not read as a vault with no findings.
+    if not VAULT.is_dir():
+        print(f"ERR: no vault at {VAULT.parent} (no wiki/ directory). Check WIKI_VAULT.", file=sys.stderr)
+        return 4
     pages = [p for p in VAULT.rglob("*.md") if ".lint" not in p.parts]
     by_slug: dict[str, list[Path]] = {}
     fm_cache: dict[Path, dict] = {}
@@ -490,7 +495,7 @@ def main(brief: bool = False, only: set[str] | None = None):
         for f in findings:
             if f["type"] not in BRIEF_SKIP and (only is None or involves(f) & only):
                 print(brief_line(f))
-        return
+        return 0
 
     # Hub lag (HUB_QUIET_DAYS above). Links count from the body and from the
     # typed relations alike; the hub's own links to itself do not.
@@ -564,6 +569,7 @@ def main(brief: bool = False, only: set[str] | None = None):
     }
     json.dump(out, sys.stdout, indent=2, ensure_ascii=False)
     print()
+    return 0
 
 if __name__ == "__main__":
     argv, only = sys.argv[1:], None
@@ -576,4 +582,4 @@ if __name__ == "__main__":
         i = argv.index("--only")
         only = {a.removeprefix("wiki/") for a in argv[i + 1:]}
         argv = argv[:i]
-    main(brief="--brief" in argv, only=only)
+    sys.exit(main(brief="--brief" in argv, only=only))
