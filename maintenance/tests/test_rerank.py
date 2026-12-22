@@ -141,6 +141,46 @@ def test_rerank_adds_dense_candidates(monkeypatch, tmp_path):
     assert [(c["path"], c.get("dense", False)) for c in out] == [("b", True), ("a", False)]
 
 
+def test_a_dense_candidate_whose_text_changed_since_the_index_is_left_out(monkeypatch, tmp_path):
+    # its vector was picked by the index's hash, and the chunk file now holds another text
+    mod, _ = load(monkeypatch, tmp_path, "off")
+    fake_backend(monkeypatch, mod, {"a": [0.0, 1.0], "b": [1.0, 0.0]})
+    monkeypatch.setattr(mod, "load_chunk", lambda path: {"contextualized_text": "a" if path == "a" else "edited"})
+    out = mod.rerank("q", [{"path": "a"}], top_k=None, dense_k=5,
+                     dense_pool={"x:0": {"path": "b",
+                                         "input_hash": mod.input_hash({"contextualized_text": "b"})}},
+                     make_candidate=lambda cid, path: {"chunk_id": cid, "path": path})
+    assert [c["path"] for c in out] == ["a"]
+
+
+def test_only_the_query_carries_the_instruction(monkeypatch, tmp_path):
+    """Dropping it, or adding it to the chunks, only shifts the scores: nothing else would show it."""
+    mod, _ = load(monkeypatch, tmp_path, "off")
+    sent = []
+    monkeypatch.setattr(mod, "pick_backend", lambda allow_remote: ("local", [QWEN], None))
+    monkeypatch.setattr(mod, "load_chunk", lambda path: {"contextualized_text": f"text of {path}"})
+    monkeypatch.setattr(mod, "local_embed_batch",
+                        lambda model, texts: sent.append(texts) or [[1.0, 0.0] for _ in texts])
+    mod.rerank("where is it", [{"path": "a"}], top_k=None)
+    texts = [t for batch in sent for t in batch]
+    queries = [t for t in texts if "where is it" in t]
+    assert len(queries) == 1
+    assert queries[0].startswith("Instruct: ") and queries[0].endswith("\nQuery: where is it")
+    assert [t for t in texts if t not in queries] == ["text of a"]
+
+
+def test_save_cache_keeps_what_another_writer_added(monkeypatch, tmp_path):
+    mod, _ = load(monkeypatch, tmp_path, "off")
+    mine, theirs = (f"{mod.LOCAL_TAG}m:{mod.EMBED_SCHEME}:sha256:{h}" for h in ("aa", "bb"))
+    old = f"{mod.LOCAL_TAG}m:v0-superseded:sha256:cc"
+    mod.META_DIR.mkdir(parents=True)
+    # written after this process loaded the cache
+    mod.EMBED_CACHE_PATH.write_text(json.dumps({theirs: [0.0, 1.0], old: [1.0, 1.0]}), encoding="utf-8")
+    mod.save_cache({mine: [1.0, 0.0]})
+    assert json.loads(mod.EMBED_CACHE_PATH.read_text(encoding="utf-8")) == {
+        mine: [1.0, 0.0], theirs: [0.0, 1.0]}
+
+
 def test_cross_encoder_reorders_only_the_fused_top(monkeypatch, tmp_path):
     mod, _ = load(monkeypatch, tmp_path, "only")
     monkeypatch.setattr(mod, "CE_TOP", 2)

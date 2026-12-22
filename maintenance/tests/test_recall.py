@@ -1,4 +1,4 @@
-"""Pytest suite for scripts/recall.py's hook: a failed retrieve is logged."""
+"""Pytest suite for scripts/recall.py: what the hook prints and logs, and the --eval report."""
 from __future__ import annotations
 
 import importlib.util
@@ -41,6 +41,30 @@ def test_a_failed_retrieve_leaves_an_error_line(monkeypatch, tmp_path, capsys, f
     assert rec["action"] == "error"
     assert rec["reason"] == type(failure).__name__
     assert rec["pages"] == [] and isinstance(rec["ms"], int)
+
+
+@pytest.mark.parametrize("cosine, strategy, printed", [
+    (0.60, "bm25+rerank:cosine:x", True),
+    (0.40, "bm25+rerank:cosine:x", False),                  # under the threshold
+    (0.60, "bm25+rerank:noop-no-backend", False),           # BM25 order says nothing of relevance
+])
+def test_the_hook_prints_the_envelope_only_for_a_relevant_page(monkeypatch, tmp_path, capsys, cosine, strategy, printed):
+    monkeypatch.delenv("WIKI_RECALL_THRESHOLD", raising=False)
+    monkeypatch.delenv("WIKI_RECALL_FEATURE", raising=False)
+    mod = load(monkeypatch, tmp_path)
+    monkeypatch.setattr(mod, "retrieve", lambda query: {"strategy": strategy, "candidates": [
+        {"page": "wiki/things/backup.md", "text": "The backup job runs every night at 03:10.",
+         "cosine": {mod.QWEN: cosine}}]})
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"prompt": "how is the backup scheduled every night"})))
+    assert mod.hook() == 0
+    out = capsys.readouterr().out
+    if not printed:
+        assert out == ""
+        return
+    envelope = json.loads(out)["hookSpecificOutput"]
+    assert envelope["hookEventName"] == "UserPromptSubmit"
+    assert "[[backup]] (`wiki/things/backup.md`)" in envelope["additionalContext"]
+    assert "every night at 03:10" in envelope["additionalContext"]
 
 
 def test_a_retrieve_timeout_kills_the_child_process_too(monkeypatch, tmp_path):
