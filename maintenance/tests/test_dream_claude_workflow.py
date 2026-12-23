@@ -117,7 +117,7 @@ def test_a_kept_idea_with_an_index_that_does_not_exist_lands_in_dropped():
         ("c2", "triage returned index 99, which does not exist"),
         ("c3", "triage returned index -1, which does not exist")]
     assert any("c2, c3" in m for m in out["logs"])
-    assert "triage: 2 kept, 2 dropped (cap 8)" in out["logs"]
+    assert "triage: 2 kept, 2 dropped (cap 10)" in out["logs"]
     # None left: the run ends there, and still says where they went.
     out = run("none", opts={"kept": [{"id": "c1", "index": 99}]})
     assert out["candidates"] == 0 and [d["title"] for d in out["dropped"]] == ["c1"]
@@ -126,26 +126,34 @@ def test_a_kept_idea_with_an_index_that_does_not_exist_lands_in_dropped():
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_shell_reads_stay_under_the_size_that_arrives_as_a_preview():
     # A shell result over about 30,000 characters reaches an agent as a 2 KB preview:
-    # the catalog and the log are asked for in parts, and every agent is told what
-    # a saved result and a partial Read look like.
+    # the catalog is asked for in parts, and every agent is told what a saved result
+    # and a partial Read look like.
     prompts = run("none")["prompts"]
     assert all("Output too large" in p and "PARTIAL view" in p for p in prompts.values())
     simplification = prompts["simplification"]
     assert 'WIKI_VAULT="/v" python3 "/e/scripts/catalog.py" entities`' in simplification
     assert "catalog.py entities sources runbooks" not in simplification
-    novelty = prompts["novelty:c1"]
-    assert "log --since='60 days ago'" in novelty and "| grep -i -E" in novelty
-    assert "log --oneline" not in novelty
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
-def test_host_since_failure_pages_and_extra_modes_reach_the_prompts():
-    prompts = run("none", host="You run on box-a; box-b cannot be checked.", since="2026-01-02",
+def test_two_gates_and_an_idea_that_settles_a_pending_item_is_kept():
+    out = run("none", pending=["PENDING-ITEM"])
+    gates = [k for k in out["prompts"] if k.endswith(":c1")]
+    assert gates == ["premises:c1", "value:c1"] and out["survivors"] == ["c1", "c2"]
+    assert "GATE 1 of 2" in out["prompts"]["premises:c1"] and "GATE 2 of 2" in out["prompts"]["value:c1"]
+    # What is pending is not proposed again, but its missing piece is, to generators and triage alike.
+    for label in ("open-threads", "triage"):
+        assert "PENDING-ITEM" in out["prompts"][label]
+        assert "settles a pending item" in out["prompts"][label]
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_host_failure_pages_and_extra_modes_reach_the_prompts():
+    prompts = run("none", host="You run on box-a; box-b cannot be checked.",
                   failurePages="wiki/entities/box-a.md",
                   extraModes=[{"label": "area", "mode": "area. Read wiki/entities/x.md."}])["prompts"]
     assert all("You run on box-a; box-b cannot be checked." in p for p in prompts.values())
     assert "*-gotchas.md page, and wiki/entities/box-a.md. Find" in prompts["recurring-failures"]
-    assert "log --since='2026-01-02'" in prompts["novelty:c1"]
     area = prompts["area"]
     assert "MODE: area. Read wiki/entities/x.md." in area
     assert "Ideas already judged" in area and "Return at most 3 ideas" in area

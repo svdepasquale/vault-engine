@@ -4,25 +4,25 @@
 //   Workflow({scriptPath: "<engine>/maintenance/dream-claude.workflow.js",
 //             args: {vault: "<vault>", engine: "<engine>", repos: [...], date: "YYYY-MM-DD",
 //                    ledger: [...titles + reasons], pending: [...],
-//                    maxCandidates: 8, pairs: [...] /* optional; default: dream.py --dry */,
-//                    host: "which machine this is and what it cannot check", since: "YYYY-MM-DD" /* last dream */,
+//                    maxCandidates: 10, pairs: [...] /* optional; default: dream.py --dry */,
+//                    host: "which machine this is and what it cannot check",
 //                    failurePages: "pages to read beside *-gotchas.md",
 //                    extraModes: [{label, mode}] /* generators for areas the five below do not read */}})
-// The last four name machines and pages, which stay in the vault, not in this public file.
+// The last three name machines and pages, which stay in the vault, not in this public file.
 // Every agent is read-only; Claude alone writes the ledger and files only what
 // the user approves. First run, numbers and review: in the vault (its CLAUDE.md §Dream).
 // Resume note: the cache replays the longest unchanged prefix of agent() calls in
 // CALL order, and verify gates start in completion order — a resume can re-run a
-// few finished gates (2 novelty gates on 2026-10-04).
+// few finished gates (2 on 2026-10-04).
 export const meta = {
   name: 'dream-claude',
-  description: 'Claude-side vault dream: original ideas from the wiki, triaged, then verified through three skeptical gates',
+  description: 'Claude-side vault dream: original ideas from the wiki, triaged, then verified through two skeptical gates',
   whenToUse: 'When maintenance/dream.py (local model) yields no idea that survives review, or the user asks Claude for original proposals from the vault',
   phases: [
     { title: 'Seeds', detail: 'page pairs from dream.py --dry when none are passed' },
     { title: 'Generate', detail: 'bridges over page pairs + open threads + recurring failures + simplification + reuse' },
-    { title: 'Triage', detail: 'merge duplicates, drop ledger repeats and pending items, cap' },
-    { title: 'Verify', detail: 'premises -> value -> novelty/decisions, each defaulting to refute' },
+    { title: 'Triage', detail: 'merge duplicates, drop ledger repeats and pending items restated, cap' },
+    { title: 'Verify', detail: 'premises -> value, each defaulting to refute' },
     { title: 'Synthesize', detail: 'rank the survivors' },
   ],
 }
@@ -33,10 +33,9 @@ const ENGINE = A.engine  // this repo's checkout (code, split from the vault 202
 if (!VAULT || !ENGINE) throw new Error('pass args.vault and args.engine (absolute paths)')
 const REPOS = (A.repos || []).join(', ') || 'the code repositories the vault pages point to'  // list them in args.repos
 const DATE = A.date || 'unknown'
-const MAX = A.maxCandidates || 8
+const MAX = A.maxCandidates || 10
 const PAIRS_PER_AGENT = A.pairsPerAgent || 4
 const HOST = A.host ? ` ${A.host}` : ''
-const SINCE = A.since || '60 days ago'  // how far back the novelty gate searches the vault's log
 const FAILURE_PAGES = A.failurePages ? `, and ${A.failurePages}` : ''
 const LEDGER = (A.ledger || []).map(l => '- ' + l).join('\n') || '(read maintenance/dream-ledger.jsonl)'
 const PENDING = (A.pending || []).map(l => '- ' + l).join('\n') || '(none)'
@@ -57,7 +56,7 @@ const CLASSES = `A local-model pilot (recorded in the vault; its CLAUDE.md §Dre
 Ideas already judged — do not re-propose them or near-variants:
 ${LEDGER}
 
-Pending with the user already — do not re-propose:
+Pending with the user already — do not propose the item again; an idea that settles a pending item, or gives a figure or a fact it lacks, is welcome:
 ${PENDING}`
 
 const IDEA_ITEM = {
@@ -146,7 +145,7 @@ phase('Triage')
 let candidates = []
 let dropped = []
 if (generated.length) {
-  const tri = await single(`${COMMON}\n\n${CLASSES}\n\nTRIAGE. Below are ${generated.length} ideas from independent generators (JSON). Merge duplicates and near-duplicates (keep the best-evidenced version and list what was merged), drop any that repeats a judged idea or a pending item listed above, and keep at most ${MAX}: the ones most likely to survive a skeptical review of premises, novelty and value. Do not verify deeply here; judge from the text plus a quick look at a page if needed. Return each kept idea as its index in the list below plus an id c1, c2, ...; give a full merged idea ONLY when you merged several (with their indexes in merged_from) — do not copy unmerged ideas. Return every dropped idea with a one-line reason.\n\nIDEAS (index: idea):\n${generated.map((g, i) => i + ': ' + JSON.stringify(g)).join('\n')}`, {
+  const tri = await single(`${COMMON}\n\n${CLASSES}\n\nTRIAGE. Below are ${generated.length} ideas from independent generators (JSON). Merge duplicates and near-duplicates (keep the best-evidenced version and list what was merged), drop any that repeats a judged idea or only restates a pending item listed above (keep one that settles a pending item or gives its missing figure), and keep at most ${MAX}: the ones most likely to survive a skeptical review of premises, novelty and value. Do not verify deeply here; judge from the text plus a quick look at a page if needed. Return each kept idea as its index in the list below plus an id c1, c2, ...; give a full merged idea ONLY when you merged several (with their indexes in merged_from) — do not copy unmerged ideas. Return every dropped idea with a one-line reason.\n\nIDEAS (index: idea):\n${generated.map((g, i) => i + ': ' + JSON.stringify(g)).join('\n')}`, {
     label: 'triage', phase: 'Triage',
     schema: {
       type: 'object',
@@ -170,7 +169,7 @@ if (generated.length) {
     else lost.push({ title: k.id, reason: `triage returned index ${k.index}, which does not exist` })
   }
   if (lost.length) log(`triage kept ideas that do not exist, listed as dropped: ${lost.map(k => k.title).join(', ')}`)
-  // maxCandidates is the cost lever (each candidate costs up to 3 gate agents):
+  // maxCandidates is the cost lever (each candidate costs up to 2 gate agents):
   // enforced here and by the schema's maxItems, not only asked for in the prompt.
   if (kept.length > MAX) log(`triage kept ${kept.length}, over the cap: verifying the first ${MAX}`)
   candidates = kept.slice(0, MAX)
@@ -192,12 +191,13 @@ const VERDICT = {
   required: ['pass', 'reason', 'evidence'],
 }
 const show = c => JSON.stringify(c.idea, null, 1)
-// Order (review 2026-10-04): premises, then value — cheapest gate that refuted
-// (4 of 10 on the first run) — then novelty, the costliest (0 of 10 refuted).
+// Premises, then value (4 of 10 refuted on the first run). A third gate, novelty
+// and recorded decisions, went on 2026-12-23: the costliest, 1 refutation in 30.
+// The generators and triage still get the judged and pending ideas, and Claude's
+// review of the survivors looks for done, planned and rejected ones.
 const gates = [
-  { key: 'premises', prompt: c => `${COMMON}\n\nGATE 1 of 3 — PREMISES. You are a skeptic; default to refuting. Re-derive every premise of the idea below from the LIVE files: the generator's quotes are claims, not evidence. For each premise open the file with Read and check the text exists, is current (not struck through, not "until <date>", not marked superseded/closed/removed/void, not contradicted by a later dated line on that or another page — use retrieve.py on the topic) and says what the idea needs. For claims about code or config, read the repo. Then check the mechanism: would the first step and the idea actually work, in the order the real flow runs? Uncertain -> pass=false. Every refutation cites path + verbatim quote.\n\nIDEA:\n${show(c)}` },
-  { key: 'value', prompt: c => `${COMMON}\n\nGATE 2 of 3 — VALUE. You are a skeptic; default to refuting. Judge the idea for THIS user: one person, a hobby homelab, careful with both money and attention. Their rules (the profile pages under wiki/meta/profile/; read them if unsure): no enterprise patterns for a hobby setup; no unmeasured caveats and no hardening whose price is recurring manual upkeep with silent degradation if forgotten; CI/bots/linters only for repos with something to manage; only expiry-driven rotations get dated reminders. Pass only if the benefit is concrete for this person, the setup is small, upkeep is near zero and nothing degrades silently. Say what it saves or prevents, measured where the vault has a number. Uncertain -> pass=false. Cite path + quote.\n\nIDEA:\n${show(c)}` },
-  { key: 'novelty', prompt: c => `${COMMON}\n\n${CLASSES}\n\nGATE 3 of 3 — NOVELTY AND DECISIONS. You are a skeptic; default to refuting. Is this idea already done, already planned, already rejected or declined, contrary to a recorded decision or standing rule (~/.claude/CLAUDE.md §Standing rules and wiki/meta/profile/feedback-*.md), already offered by Claude, or a variant of a judged or pending idea listed above? Search with retrieve.py (several English queries) and Read the hits, check ${VAULT}/maintenance/dream-ledger.jsonl, the vault's log for related work (\`git -C ${VAULT} log --since='${SINCE}' --format='%h %ad %s' --date=short | grep -i -E '<the idea's nouns, joined by |>' | head -100\`: the whole log would arrive as a preview), and the code repos. Uncertain -> pass=false. Cite path + quote.\n\nIDEA:\n${show(c)}` },
+  { key: 'premises', prompt: c => `${COMMON}\n\nGATE 1 of 2 — PREMISES. You are a skeptic; default to refuting. Re-derive every premise of the idea below from the LIVE files: the generator's quotes are claims, not evidence. For each premise open the file with Read and check the text exists, is current (not struck through, not "until <date>", not marked superseded/closed/removed/void, not contradicted by a later dated line on that or another page — use retrieve.py on the topic) and says what the idea needs. For claims about code or config, read the repo. Then check the mechanism: would the first step and the idea actually work, in the order the real flow runs? Uncertain -> pass=false. Every refutation cites path + verbatim quote.\n\nIDEA:\n${show(c)}` },
+  { key: 'value', prompt: c => `${COMMON}\n\nGATE 2 of 2 — VALUE. You are a skeptic; default to refuting. Judge the idea for THIS user: one person, a hobby homelab, careful with both money and attention. Their rules (the profile pages under wiki/meta/profile/; read them if unsure): no enterprise patterns for a hobby setup; no unmeasured caveats and no hardening whose price is recurring manual upkeep with silent degradation if forgotten; CI/bots/linters only for repos with something to manage; only expiry-driven rotations get dated reminders. Pass only if the benefit is concrete for this person, the setup is small, upkeep is near zero and nothing degrades silently. Say what it saves or prevents, measured where the vault has a number. Uncertain -> pass=false. Cite path + quote.\n\nIDEA:\n${show(c)}` },
 ]
 
 phase('Verify')
@@ -221,12 +221,12 @@ const refuted = done.filter(s => !s.error && s.gates.some(g => !g.pass)).map(s =
   const g = s.gates.find(x => !x.pass)
   return { id: s.c.id, title: s.c.idea.title, gate: g.gate, reason: g.reason, evidence: g.evidence }
 })
-log(`verify: ${survivors.length} survived all three gates, ${refuted.length} refuted, ${errored.length} unfinished (verifier died; resume the run)`)
+log(`verify: ${survivors.length} survived both gates, ${refuted.length} refuted, ${errored.length} unfinished (verifier died; resume the run)`)
 
 phase('Synthesize')
 let shortlist = null
 if (survivors.length) {
-  shortlist = await single(`${COMMON}\n\nSYNTHESIS. These ideas survived three skeptical gates (premises, value, novelty/decisions). Rank them by value for the user, best first. For each: a one-line pitch, the first step, the evidence (path + quote) that matters most, the expected benefit, the cost, and anything the user must decide. English. Do not add ideas.\n\nSURVIVORS:\n${JSON.stringify(survivors.map(s => ({ id: s.c.id, idea: s.c.idea, gates: s.gates })))}`, {
+  shortlist = await single(`${COMMON}\n\nSYNTHESIS. These ideas survived two skeptical gates (premises, value). Rank them by value for the user, best first. For each: a one-line pitch, the first step, the evidence (path + quote) that matters most, the expected benefit, the cost, and anything the user must decide. English. Do not add ideas.\n\nSURVIVORS:\n${JSON.stringify(survivors.map(s => ({ id: s.c.id, idea: s.c.idea, gates: s.gates })))}`, {
     label: 'synthesis', phase: 'Synthesize',
     schema: {
       type: 'object',
