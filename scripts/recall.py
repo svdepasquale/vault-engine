@@ -43,7 +43,8 @@ VAULT_ROOT = Path(os.environ.get("WIKI_VAULT") or Path.home() / "projects" / "kn
 RETRIEVE = Path(__file__).resolve().parent / "retrieve.py"
 LOG_PATH = VAULT_ROOT / ".git" / "wiki-recall.log"
 
-QWEN = "text-embedding-qwen3-embedding-0.6b"
+# On this branch the "qwen" feature is the model under trial.
+QWEN = os.environ.get("WIKI_EMBED_MODEL") or "text-embedding-qwen3-embedding-0.6b"
 NOMIC = "text-embedding-nomic-embed-text-v1.5@f16"
 # Calibrated on eval/recall-gold.json (73 real prompts: 42 needing a vault
 # page, 19 not, 12 trivial). 0.46 from 2026-09-26 to 2026-11-10; 0.44 since,
@@ -373,7 +374,7 @@ def evaluate(gold_path, cache_path=None):
     print("feature  thr   | pos: hit  wrong  silent | neg+trivial: injected | precision  recall  | avg ctx chars")
     best = None
     for which in sweeps:
-        for thr in [round(0.40 + 0.02 * k, 2) for k in range(21)]:
+        for thr in [round(0.20 + 0.02 * k, 2) for k in range(36)]:
             hit = wrong = silent = neg_inj = n_inj = ctx = 0
             for item, res in rows:
                 if res is None:

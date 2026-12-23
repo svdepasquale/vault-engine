@@ -112,6 +112,10 @@ PREFIX_SCHEMES = {
     "qwen3-embedding": (
         "Instruct: Given a search query, retrieve relevant passages that "
         "answer the query\nQuery: ", ""),
+    # harrier-oss-v1 (Microsoft): the model card's web-search instruction, query side only.
+    "harrier-oss-v1": (
+        "Instruct: Given a web search query, retrieve relevant passages that "
+        "answer the query\nQuery: ", ""),
 }
 
 # The cache is keyed by each chunk's input_hash (below), the hash of the
@@ -196,7 +200,13 @@ LOCAL_GGUF = {
         "nomic-ai/nomic-embed-text-v1.5-GGUF/nomic-embed-text-v1.5.f16.gguf",
     "text-embedding-qwen3-embedding-0.6b":
         "Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf",
+    # Converted from the official weights by eval/embedder-trial/convert.sh.
+    "harrier-oss-v1-0.6b": "microsoft/harrier-oss-v1/harrier-oss-v1-0.6b-Q8_0.gguf",
+    "harrier-oss-v1-270m": "microsoft/harrier-oss-v1/harrier-oss-v1-270m-Q8_0.gguf",
 }
+# Extra arguments a model's GGUF needs. The 270m is converted as the plain causal
+# Gemma 3 it is, and that architecture carries no pooling type in its metadata.
+LOCAL_ARGS = {"harrier-oss-v1-270m": ["--pooling", "last"]}
 # Longest chunk is ~5.7k chars (~2k tokens); 4096 keeps every chunk in one
 # ubatch (non-causal embedders need the whole sequence in one) while leaving
 # RAM small — the model's own n_ctx (32k for qwen3) made RSS balloon.
@@ -365,7 +375,7 @@ def _llama_embedding_at(model, texts, ctx):
             [LLAMA_EMBEDDING, "-m", str(gguf_path(LOCAL_GGUF[model])), "-f", path,
              "--no-escape", "--embd-separator", LOCAL_SEP,
              "--embd-output-format", "array", "-ngl", "99",
-             "-c", str(ctx), "-b", str(ctx), "-ub", str(ctx)],
+             "-c", str(ctx), "-b", str(ctx), "-ub", str(ctx), *LOCAL_ARGS.get(model, [])],
             env=_llama_env(), capture_output=True, timeout=LOCAL_TIMEOUT_SEC)
     finally:
         try:

@@ -126,7 +126,7 @@ def test_the_sweep_prints_only_the_features_that_can_differ(monkeypatch, tmp_pat
     monkeypatch.setattr(mod, "retrieve", lambda query: {"strategy": "bm25+rerank:cosine:x", "candidates": pool})
     assert mod.evaluate(sweep_gold(tmp_path)) == 0
     out = capsys.readouterr().out
-    assert sum(1 for line in out.splitlines() if line.startswith("qwen")) == 21
+    assert sum(1 for line in out.splitlines() if line.startswith("qwen")) == 36
     assert not [line for line in out.splitlines() if line.startswith(("nomic", "mean"))]
 
 
@@ -149,7 +149,7 @@ def test_an_unexpected_feature_value_sweeps_like_qwen(monkeypatch, tmp_path, cap
     monkeypatch.setattr(mod, "retrieve", lambda query: {"strategy": "bm25+rerank:cosine:x", "candidates": pool})
     assert mod.evaluate(sweep_gold(tmp_path)) == 0
     out = capsys.readouterr().out
-    assert sum(1 for line in out.splitlines() if line.startswith("qwen")) == 21
+    assert sum(1 for line in out.splitlines() if line.startswith("qwen")) == 36
 
 
 def rendered(mod, monkeypatch, text, prompt="when does the backup job run every night"):
