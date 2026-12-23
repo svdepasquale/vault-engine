@@ -438,6 +438,19 @@ def test_hub_lag_a_linking_page_new_since_the_hub_counts(lint_module, tmp_path, 
     assert [f["read_first"] for f in hub_findings(lint_module, monkeypatch)] == [["entities/gamma.md"]]
 
 
+def test_page_dates_do_not_depend_on_the_letter_case_of_the_path(lint_module, tmp_path):
+    # A case-insensitive disk (macOS) opens the vault under either spelling; git answers with the real one.
+    root = tmp_path / "Vault"
+    root.mkdir()
+    other = tmp_path / "vault"
+    if not other.exists():
+        pytest.skip("case-sensitive disk")
+    git(root, "init", "-q")
+    commit(root, "wiki/entities/a.md", graph_page("a"), "2026-02-20")
+    dates = lint_module.git_page_dates(other, "wiki")
+    assert dates is not None and list(dates[0]) == ["entities/a.md"]
+
+
 def test_hub_lag_treats_a_vault_inside_another_repository_as_without_git(lint_module, tmp_path, monkeypatch):
     # tmp_path is the repository; the vault root (tmp_path/vault) is not its top.
     monkeypatch.setattr(lint_module, "VAULT", tmp_path / "vault" / "wiki")

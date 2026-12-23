@@ -129,7 +129,9 @@ def git_page_dates(root: Path, wiki_rel: str) -> tuple[dict[str, date], set[str]
     from frontmatter only."""
     try:
         top = _git(root, "rev-parse", "--show-toplevel")
-        if top.returncode != 0 or Path(top.stdout.strip()).resolve() != root.resolve():
+        # samefile, not equal paths: on a case-insensitive disk git answers with the
+        # folder's own spelling, and `~/projects` against `~/Projects` lost every date.
+        if top.returncode != 0 or not os.path.samefile(top.stdout.strip(), root):
             return None
         log = _git(root, "log", "--format=%x00%cs", "--name-only", "--", wiki_rel)
         status = _git(root, "status", "--porcelain", "--untracked-files=all", "--", wiki_rel)
