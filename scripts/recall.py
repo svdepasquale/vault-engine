@@ -72,7 +72,7 @@ ELISION_RE = re.compile(
     re.IGNORECASE)
 WORD_RE = re.compile(r"[\wÀ-ÿ][\wÀ-ÿ'\-]{3,}", re.UNICODE)
 HEADING_RE = re.compile(r"#{1,6} ")
-FENCE_RE = re.compile(r"\s*(?:`{3,}|~{3,})([^`]*)$")     # group 1: the language, empty on a closing fence
+FENCE_RE = re.compile(r"\s*(`{3,}(?=[^`]*$)|~{3,})(.*)$")     # the marks, then the language (none on a closing fence)
 
 
 def is_trivial(prompt):
@@ -145,28 +145,40 @@ def section(text, at):
 
     Chunks are cut by size: one often starts mid-section, with the heading of the
     next section further down, and the part above it carries no heading here.
-    A `# comment` in a code block is not a heading. A chunk may also start inside
-    a block, whose closing fence then comes first; a fence that names a language
-    always opens one, which settles it. With none and an odd count either side
-    may be the code, so a heading counts only when both readings give it.
+    A `# comment` in a code block is not a heading. A block ends at a bare fence
+    of its own mark, at least as long as the one that opened it; any other fence
+    in it is text. A chunk may also start inside a block, so it is read from
+    outside and from inside a block that each of its bare fences could close. A
+    fence with a language opens a block: a reading that makes it text of a block
+    no language opened is a clash, unless it has the other mark and the block is
+    seen to close. Of the readings with the fewest clashes, one with no block cut
+    by the chunk's edges is taken; without one a heading counts only when all of
+    them give it.
     """
     lines = text.splitlines()
-    fences = [m.group(1).strip() for m in map(FENCE_RE.match, lines) if m]
-    opener = next((k for k, lang in enumerate(fences) if lang), None)
-    if opener is not None:
-        starts = (opener % 2 == 1,)
-    else:
-        starts = (False, True) if len(fences) % 2 else (False,)
-    found = set()
-    for in_code in starts:
-        head = ""
-        for line in lines[:at + 1]:
-            if FENCE_RE.match(line):
-                in_code = not in_code
-            elif not in_code and HEADING_RE.match(line):
+    fences = {i: (m[1][0], len(m[1]), bool(m[2].strip())) for i, m in enumerate(map(FENCE_RE.match, lines)) if m}
+    readings = {}
+    for start in {None} | {(mark, size, False) for mark, size, language in fences.values() if not language}:
+        block, clashes, inner, head = start, 0, 0, ""      # block: its fence; inner: the other mark's, with a language
+        for i, line in enumerate(lines):
+            if i in fences:
+                mark, size, language = fences[i]
+                if block is None:
+                    block, inner = fences[i], 0
+                elif mark == block[0] and size >= block[1] and not language:
+                    block = None
+                elif language and not block[2]:
+                    if mark == block[0]:
+                        clashes += 1
+                    else:
+                        inner += 1
+            elif block is None and i <= at and HEADING_RE.match(line):
                 head = line.lstrip("#").strip()
-        found.add(head)
-    return found.pop() if len(found) == 1 else ""
+        if block is not None:
+            clashes += inner
+        readings.setdefault((clashes, start is not None or block is not None), set()).add(head)
+    best = readings[min(readings)]
+    return best.pop() if len(best) == 1 else ""
 
 
 def pointer(cand, prompt):

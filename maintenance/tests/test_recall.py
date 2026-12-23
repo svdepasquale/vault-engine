@@ -181,6 +181,18 @@ OTHER = "A cloud copy was too slow and nobody restored from it."
     (f"# list the jobs\nbackup --list\n```\n\n{FACT}", ""),
     # cut inside a block that opens in this chunk
     (f"## Schedule\n\n{FACT}\n\n```sh\n# restore\nbackup --restore", "Schedule"),
+    # a block that shows a fenced example: the other mark, or a shorter fence, does not close it
+    (f"## Schedule\n\n~~~markdown\n```\n# list the jobs\n```\n~~~\n\n{FACT}", "Schedule"),
+    (f"## Schedule\n\n~~~markdown\n```sh\n# list the jobs\n```\n~~~\n\n{FACT}", "Schedule"),
+    (f"## Schedule\n\n````markdown\n```\n# list the jobs\n```\n````\n\n{FACT}", "Schedule"),
+    # cut inside such a block, before and after its example
+    (f"```sh\n# list the jobs\n```\n~~~\n\n## Schedule\n\n{FACT}\n\n~~~sh\n# restore\n~~~", "Schedule"),
+    (f"# list the jobs\n~~~\n\n{FACT}\n\n```sh\n# restore\n```", ""),
+    # cut at both ends, in blocks of different marks
+    (f"# list the jobs\n~~~\n\n{FACT}\n\n```sh\n# restore", ""),
+    (f"## Schedule\n\n{FACT}\n\n~~~\n# list the jobs\n~~~\n\n```sh\n# restore", "Schedule"),
+    # a fence with a language is text in a block that a language opened
+    (f"## Schedule\n\n~~~markdown\n~~~sh\n```\n# list the jobs\n```\n~~~\n\n{FACT}", "Schedule"),
 ])
 def test_the_section_named_is_the_one_the_quoted_line_is_in(monkeypatch, tmp_path, chunk, section):
     mod = load(monkeypatch, tmp_path)
