@@ -1,9 +1,10 @@
 # Maintenance
 
 `wiki-maintenance` has no timer of its own, and the repo ships no launchd job for
-it. It is the first step of the maintenance round (`skills/vault-rounds`), which a
-person asks for, or a scheduler of theirs starts on a machine that is on at night
-(the skill's §Unattended).
+it. It opens the maintenance round (`skills/vault-rounds`), right after the round
+has saved its retrieval baseline. A round is something a person asks for, or a
+scheduler of theirs starts on a machine that is on at night (the skill's
+§Unattended).
 
 It used to run on a Sunday-03:00 timer on an always-on machine. On a laptop that
 timer is close to useless — the machine is asleep at 03:00, so the run lands
@@ -14,6 +15,10 @@ seconds.)
 By hand:
 
     ~/projects/vault-engine/maintenance/wiki-maintenance.sh
+
+It writes to the vault: it commits the autofixes of pages that had no uncommitted
+edits, then pushes the current branch, with any earlier commit not yet pushed, once
+`wiki-lint.py --check-commit` accepts it.
 
 On macOS, wiki maintenance sends desktop alerts for write errors, an oversized
 hot cache, missing local patches and failed runs. Clean runs stay quiet. Page
