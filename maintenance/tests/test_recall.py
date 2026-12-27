@@ -7,6 +7,7 @@ import io
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -85,17 +86,21 @@ CROSS_ENCODER = "cross_encode(sys.stdin.read(), ['a page'])"
 def stop_a_search(tmp_path, how, call=EMBEDDER):
     """Run the hook on a search that hangs in `call`, one of the two places where
     rerank.py runs llama-embedding (here a stand-in), and end its wait by `how`:
-    the timeout or a signal. Returns the finished hook, which of retrieve.py and
-    the embedder still run, and the file the embedder was given."""
+    the timeout or a signal. The embedder must have the prompt from a pipe.
+    Returns the finished hook, which of retrieve.py and the embedder still run,
+    and the files under tmp_path that hold the prompt."""
     seen, leader, temp = tmp_path / "seen.json", tmp_path / "retrieve.pid", tmp_path / "temp"
     temp.mkdir()
     (tmp_path / "vault" / ".git").mkdir(parents=True)
     embedder = tmp_path / "llama-embedding"
     embedder.write_text(f"#!{sys.executable}\n"
-                        "import json, os, sys, time\n"
+                        "import json, os, stat, sys, time\n"
                         f"seen = {str(seen)!r}\n"
+                        "with open(sys.argv[sys.argv.index('-f') + 1], encoding='utf-8') as fh:\n"
+                        "    mode = os.fstat(fh.fileno()).st_mode\n"
+                        f"    got = {PROMPT!r} in fh.read()\n"
                         "with open(seen + '.new', 'w') as fh:\n"
-                        "    json.dump([os.getppid(), os.getpid(), sys.argv[sys.argv.index('-f') + 1]], fh)\n"
+                        "    json.dump([os.getppid(), os.getpid(), stat.S_ISFIFO(mode), got], fh)\n"
                         "os.replace(seen + '.new', seen)\n"
                         "time.sleep(30)\n", encoding="utf-8")
     embedder.chmod(0o755)
@@ -133,8 +138,9 @@ def stop_a_search(tmp_path, how, call=EMBEDDER):
                 break
             time.sleep(0.05)
         assert seen.exists(), "the embedder never started"
-        *pids, prompt_file = json.loads(seen.read_text())
-        assert PROMPT in Path(prompt_file).read_text(encoding="utf-8")
+        *pids, piped, got = json.loads(seen.read_text())
+        assert got, "the embedder did not get the prompt"
+        assert piped, "the embedder was given the prompt in a file"
         if how != "timeout":
             hook.send_signal(how)
         hook.wait(timeout=2.5 if how != "timeout" else 4)      # long before the embedder ends by itself
@@ -154,7 +160,9 @@ def stop_a_search(tmp_path, how, call=EMBEDDER):
                     kill(int(pid()), signal.SIGKILL)
         hook.stdout.close()
         hook.stderr.close()
-    return subprocess.CompletedProcess(hook.args, hook.returncode, out), left, Path(prompt_file)
+    kept = [p for p in tmp_path.rglob("*") if p != embedder                  # its source names the prompt
+            and stat.S_ISREG(p.lstat().st_mode) and PROMPT.encode() in p.read_bytes()]
+    return subprocess.CompletedProcess(hook.args, hook.returncode, out), left, kept
 
 
 STOPS = pytest.mark.parametrize("how", ["timeout", signal.SIGINT, signal.SIGTERM, signal.SIGHUP],
@@ -175,15 +183,16 @@ def test_a_search_the_hook_stops_waiting_for_leaves_no_process(tmp_path, how):
 
 @STOPS
 def test_a_search_the_hook_stops_waiting_for_leaves_no_prompt_on_disk(tmp_path, how):
-    _, _, prompt_file = stop_a_search(tmp_path, how)
-    assert not prompt_file.exists()
+    _, _, kept = stop_a_search(tmp_path, how)
+    assert kept == []
     assert not list((tmp_path / "temp").iterdir())
 
 
 def test_a_search_stopped_in_the_cross_encoder_leaves_nothing(tmp_path):
-    _, left, prompt_file = stop_a_search(tmp_path, signal.SIGTERM, CROSS_ENCODER)
+    _, left, kept = stop_a_search(tmp_path, signal.SIGTERM, CROSS_ENCODER)
     assert left == []
-    assert not prompt_file.exists()
+    assert kept == []
+    assert not list((tmp_path / "temp").iterdir())
 
 
 @pytest.mark.parametrize("first, status", [(signal.SIGINT, -signal.SIGINT), (signal.SIGTERM, 128 + signal.SIGTERM),

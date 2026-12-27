@@ -31,11 +31,9 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -98,15 +96,12 @@ def retrieve(query):
     # retrieve.py when only retrieve.py is killed, holding the model with nobody
     # left to enforce its time limit. A new session makes retrieve.py the group
     # leader, so the whole tree can be killed however the wait ends.
-    # llama-embedding reads the prompt from a temporary file, which a killed
-    # retrieve.py cannot delete: its TMPDIR is a folder that is removed here.
-    tmp = tempfile.mkdtemp(prefix="wiki-recall-")
     proc = None
     try:
         proc = subprocess.Popen(
             [sys.executable, str(RETRIEVE), "-", *RETRIEVE_ARGS],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            start_new_session=True, cwd=str(VAULT_ROOT), env=dict(os.environ, TMPDIR=tmp))
+            start_new_session=True, cwd=str(VAULT_ROOT))
         out, _ = proc.communicate(input=query.encode("utf-8"), timeout=RETRIEVE_TIMEOUT_SEC)
     finally:
         if proc is not None:
@@ -115,7 +110,6 @@ def retrieve(query):
             except OSError:       # nothing left in the group (macOS: or only zombies)
                 pass
             proc.wait()
-        shutil.rmtree(tmp, ignore_errors=True)
     if proc.returncode != 0:
         raise RuntimeError(f"retrieve.py exit {proc.returncode}")
     return json.loads(out)

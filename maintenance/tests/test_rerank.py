@@ -282,6 +282,31 @@ def test_llama_device_is_scoped_to_the_child(monkeypatch, tmp_path, platform, sa
     assert mod.os.environ.get("LLAMA_ARG_DEVICE") == device
 
 
+# Records what it was given to read and on its command line, then answers for one text.
+FAKE_INPUT = r'''#!/usr/bin/env python3
+import json, os, stat, sys
+args = sys.argv[1:]
+with open(args[args.index("-f") + 1], "rb") as fh:
+    piped = stat.S_ISFIFO(os.fstat(fh.fileno()).st_mode)
+    data = fh.read()
+open(sys.argv[0] + ".input", "w").write(json.dumps([piped, data.decode("utf-8"), args]))
+print("[[0.6, 0.8]]")
+'''
+
+
+@pytest.mark.parametrize("call", [lambda mod, text: mod._llama_embedding_at(QWEN, [text], 512),
+                                  lambda mod, text: mod.cross_encode("query", [text])],
+                         ids=["embedder", "cross-encoder"])
+def test_the_text_reaches_llama_embedding_through_a_pipe_only(monkeypatch, tmp_path, call):
+    mod, fake = load(monkeypatch, tmp_path, "off")
+    fake.write_text(FAKE_INPUT)
+    call(mod, "private passage è\n\udcff")       # a lone surrogate is sent as "?"
+    piped, text, args = json.loads(Path(str(fake) + ".input").read_text())
+    assert piped, "llama-embedding was given the text in a file"
+    assert text.endswith("private passage è\n?")
+    assert not [a for a in args if "private passage" in a]
+
+
 def test_a_zero_vector_or_a_logged_metal_failure_fails_the_run(monkeypatch, tmp_path):
     mod = embedder(monkeypatch, tmp_path)
     assert mod._run_llama_embedding(QWEN, ["one", "two"]) == [[0.6, 0.8], [0.6, 0.8]]

@@ -60,7 +60,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 import urllib.error
@@ -291,22 +290,17 @@ def cross_encode(query, docs):
     """One relevance score per doc (raw logit) from one llama-embedding run."""
     def clean(t):
         return (t or " ").replace(LOCAL_SEP, " ").replace(CE_SEP, " ")[:LOCAL_MAX_CHARS] or " "
-    fd, path = tempfile.mkstemp(suffix=".txt")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
-            fh.write(LOCAL_SEP.join(clean(query) + CE_SEP + clean(d) for d in docs))
-        proc = subprocess.run(
-            [LLAMA_EMBEDDING, "-m", str(gguf_path(CE_GGUF)), "-f", path,
-             "--no-escape", "--pooling", "rank", "--embd-normalize", "-1",
-             "--cls-separator", CE_SEP, "--embd-separator", LOCAL_SEP,
-             "--embd-output-format", "array", "-ngl", "99",
-             "-c", str(LOCAL_CTX), "-b", str(LOCAL_CTX), "-ub", str(LOCAL_CTX)],
-            env=_llama_env(), capture_output=True, timeout=LOCAL_TIMEOUT_SEC)
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+    pairs = LOCAL_SEP.join(clean(query) + CE_SEP + clean(d) for d in docs)
+    # The text goes over stdin: a file would outlive a killed run, and argv is
+    # visible to other users (ps). llama-embedding reads stdin only when -f names it.
+    proc = subprocess.run(
+        [LLAMA_EMBEDDING, "-m", str(gguf_path(CE_GGUF)), "-f", "/dev/stdin",
+         "--no-escape", "--pooling", "rank", "--embd-normalize", "-1",
+         "--cls-separator", CE_SEP, "--embd-separator", LOCAL_SEP,
+         "--embd-output-format", "array", "-ngl", "99",
+         "-c", str(LOCAL_CTX), "-b", str(LOCAL_CTX), "-ub", str(LOCAL_CTX)],
+        input=pairs.encode("utf-8", "replace"),
+        env=_llama_env(), capture_output=True, timeout=LOCAL_TIMEOUT_SEC)
     why = run_failure(proc, "llama-embedding (rank)")
     if why:
         raise RuntimeError(why)
@@ -357,21 +351,14 @@ def _run_llama_embedding(model, texts):
 
 
 def _llama_embedding_at(model, texts, ctx):
-    fd, path = tempfile.mkstemp(suffix=".txt")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
-            fh.write(LOCAL_SEP.join(texts))
-        proc = subprocess.run(
-            [LLAMA_EMBEDDING, "-m", str(gguf_path(LOCAL_GGUF[model])), "-f", path,
-             "--no-escape", "--embd-separator", LOCAL_SEP,
-             "--embd-output-format", "array", "-ngl", "99",
-             "-c", str(ctx), "-b", str(ctx), "-ub", str(ctx)],
-            env=_llama_env(), capture_output=True, timeout=LOCAL_TIMEOUT_SEC)
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+    # Over stdin for cross_encode()'s reasons.
+    proc = subprocess.run(
+        [LLAMA_EMBEDDING, "-m", str(gguf_path(LOCAL_GGUF[model])), "-f", "/dev/stdin",
+         "--no-escape", "--embd-separator", LOCAL_SEP,
+         "--embd-output-format", "array", "-ngl", "99",
+         "-c", str(ctx), "-b", str(ctx), "-ub", str(ctx)],
+        input=LOCAL_SEP.join(texts).encode("utf-8", "replace"),
+        env=_llama_env(), capture_output=True, timeout=LOCAL_TIMEOUT_SEC)
     why = run_failure(proc, "llama-embedding")
     if why:
         raise RuntimeError(why)
