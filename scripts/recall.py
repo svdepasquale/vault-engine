@@ -31,9 +31,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -95,20 +97,25 @@ def retrieve(query):
     # The rerank step inside retrieve.py spawns llama-embedding, which outlives
     # retrieve.py when only retrieve.py is killed, holding the model with nobody
     # left to enforce its time limit. A new session makes retrieve.py the group
-    # leader, so a timeout can kill the whole tree.
-    proc = subprocess.Popen(
-        [sys.executable, str(RETRIEVE), "-", *RETRIEVE_ARGS],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        start_new_session=True, cwd=str(VAULT_ROOT))
+    # leader, so the whole tree can be killed however the wait ends.
+    # llama-embedding reads the prompt from a temporary file, which a killed
+    # retrieve.py cannot delete: its TMPDIR is a folder that is removed here.
+    tmp = tempfile.mkdtemp(prefix="wiki-recall-")
+    proc = None
     try:
+        proc = subprocess.Popen(
+            [sys.executable, str(RETRIEVE), "-", *RETRIEVE_ARGS],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True, cwd=str(VAULT_ROOT), env=dict(os.environ, TMPDIR=tmp))
         out, _ = proc.communicate(input=query.encode("utf-8"), timeout=RETRIEVE_TIMEOUT_SEC)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
-        raise
+    finally:
+        if proc is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:       # nothing left in the group (macOS: or only zombies)
+                pass
+            proc.wait()
+        shutil.rmtree(tmp, ignore_errors=True)
     if proc.returncode != 0:
         raise RuntimeError(f"retrieve.py exit {proc.returncode}")
     return json.loads(out)
@@ -424,6 +431,11 @@ def main():
     ap.add_argument("--eval", metavar="GOLD")
     ap.add_argument("--cache", metavar="FILE", help="retrieval cache for --eval")
     args = ap.parse_args()
+    # By default these end the process where it stands; as an exit they pass
+    # through retrieve()'s clean-up. An ignored one (nohup) stays ignored.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, lambda number, _frame: sys.exit(128 + number))
     if args.hook:
         return hook()
     if args.eval:

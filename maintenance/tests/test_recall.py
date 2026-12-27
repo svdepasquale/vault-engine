@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -67,25 +69,109 @@ def test_the_hook_prints_the_envelope_only_for_a_relevant_page(monkeypatch, tmp_
     assert "every night at 03:10" in envelope["additionalContext"]
 
 
-def test_a_retrieve_timeout_kills_the_child_process_too(monkeypatch, tmp_path):
-    """retrieve.py's rerank spawns a grandchild (llama-embedding); a timeout
-    kills the whole process group, so no orphan keeps holding the model."""
-    mod = load(monkeypatch, tmp_path)
-    marker = "recall-timeout-grandchild"
+PROMPT = "how is the backup scheduled every night"
+
+
+def running(pid):
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(stat) and not stat.startswith("Z")    # a zombie has exited: its parent has not collected it
+
+
+def stop_a_search(tmp_path, how):
+    """Run the hook on a search whose embedder hangs, and end its wait by `how`:
+    the timeout or a signal. The search is rerank.py's own embedder call, on a
+    stand-in for llama-embedding. Returns the finished hook, the pids of
+    retrieve.py and the embedder, and the file the embedder was given."""
+    seen, temp = tmp_path / "seen.json", tmp_path / "temp"
+    temp.mkdir()
+    (tmp_path / "vault" / ".git").mkdir(parents=True)
+    embedder = tmp_path / "llama-embedding"
+    embedder.write_text(f"#!{sys.executable}\n"
+                        "import json, os, sys, time\n"
+                        f"seen = {str(seen)!r}\n"
+                        "with open(seen + '.new', 'w') as fh:\n"
+                        "    json.dump([os.getppid(), os.getpid(), sys.argv[sys.argv.index('-f') + 1]], fh)\n"
+                        "os.replace(seen + '.new', seen)\n"
+                        "time.sleep(30)\n", encoding="utf-8")
+    embedder.chmod(0o755)
     stub = tmp_path / "stub-retrieve.py"
-    stub.write_text("import subprocess, time\n"
-                    "subprocess.Popen(['bash', '-c', 'exec -a " + marker + " sleep 30'])\n"
-                    "time.sleep(30)\n", encoding="utf-8")
-    monkeypatch.setattr(mod, "RETRIEVE", stub)
-    monkeypatch.setattr(mod, "RETRIEVE_TIMEOUT_SEC", 1)
-    with pytest.raises(subprocess.TimeoutExpired):
-        mod.retrieve("how is the backup scheduled every night")
-    for _ in range(50):                      # reaping the killed group takes a moment
-        running = subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False)
-        if running.returncode != 0:
-            break
-        time.sleep(0.1)
-    assert running.returncode != 0           # no process left with that argv0
+    stub.write_text("import importlib.util, sys\n"
+                    f"spec = importlib.util.spec_from_file_location('rerank', {str(SCRIPT.parent / 'rerank.py')!r})\n"
+                    "rerank = importlib.util.module_from_spec(spec)\n"
+                    "spec.loader.exec_module(rerank)\n"
+                    f"rerank.LLAMA_EMBEDDING = {str(embedder)!r}\n"
+                    "rerank._llama_embedding_at(next(iter(rerank.LOCAL_GGUF)), [sys.stdin.read()], 512)\n",
+                    encoding="utf-8")
+    driver = tmp_path / "hook.py"
+    driver.write_text("import importlib.util, pathlib, signal, sys\n"
+                      # whatever the test runner ignores, the hook starts with the defaults
+                      "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+                      "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
+                      "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+                      f"spec = importlib.util.spec_from_file_location('recall', {str(SCRIPT)!r})\n"
+                      "recall = importlib.util.module_from_spec(spec)\n"
+                      "spec.loader.exec_module(recall)\n"
+                      f"recall.RETRIEVE = pathlib.Path({str(stub)!r})\n"
+                      f"recall.RETRIEVE_TIMEOUT_SEC = {2 if how == 'timeout' else 20}\n"
+                      "sys.argv = ['recall.py', '--hook']\n"
+                      "sys.exit(recall.main())\n", encoding="utf-8")
+    env = dict(os.environ, WIKI_VAULT=str(tmp_path / "vault"), TMPDIR=str(temp))
+    env.pop("WIKI_RECALL", None)
+    hook = subprocess.Popen([sys.executable, str(driver)], env=env, text=True,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    pids = []
+    try:
+        hook.stdin.write(json.dumps({"prompt": PROMPT}))
+        hook.stdin.close()
+        for _ in range(100):
+            if seen.exists():
+                break
+            time.sleep(0.05)
+        assert seen.exists(), "the embedder never started"
+        *pids, prompt_file = json.loads(seen.read_text())
+        assert PROMPT in Path(prompt_file).read_text(encoding="utf-8")
+        if how != "timeout":
+            hook.send_signal(how)
+        hook.wait(timeout=5)                         # long before the embedder ends by itself
+        for _ in range(20):                          # a killed process takes a moment to go
+            left = [pid for pid in pids if running(pid)]
+            if not left:
+                break
+            time.sleep(0.1)
+        out = hook.stdout.read()
+    finally:
+        if not pids and seen.exists():
+            pids = json.loads(seen.read_text())[:2]
+        for pid in [hook.pid, *pids]:
+            if running(pid):
+                os.kill(pid, signal.SIGKILL)
+        hook.wait()
+        hook.stdout.close()
+        hook.stderr.close()
+    return subprocess.CompletedProcess(hook.args, hook.returncode, out), left, Path(prompt_file)
+
+
+STOPS = pytest.mark.parametrize("how", ["timeout", signal.SIGINT, signal.SIGTERM, signal.SIGHUP],
+                                ids=["timeout", "ctrl-c", "sigterm", "sighup"])
+
+
+@STOPS
+def test_a_search_the_hook_stops_waiting_for_leaves_no_process(tmp_path, how):
+    """retrieve.py's rerank spawns a grandchild (llama-embedding); the whole
+    process group is killed, so no orphan keeps holding the model."""
+    hook, left, _ = stop_a_search(tmp_path, how)
+    assert left == []
+    if how == "timeout":
+        assert hook.returncode == 0 and hook.stdout == ""
+        line = (tmp_path / "vault" / ".git" / "wiki-recall.log").read_text(encoding="utf-8").splitlines()[-1]
+        assert json.loads(line)["action"] == "error"
+
+
+@STOPS
+def test_a_search_the_hook_stops_waiting_for_leaves_no_prompt_on_disk(tmp_path, how):
+    _, _, prompt_file = stop_a_search(tmp_path, how)
+    assert not prompt_file.exists()
+    assert not list((tmp_path / "temp").iterdir())
 
 
 def test_the_eval_prints_the_ranking_ceiling(monkeypatch, tmp_path, capsys):
