@@ -133,19 +133,23 @@ def test_a_mistyped_compare_path_fails_before_the_run(tmp_path):
 
 
 def test_compare_against_the_file_this_run_saves(tmp_path):
-    engine, vault = _stub_engine(tmp_path, MARKER_STUB.replace("__MARKER__", repr(str(tmp_path / "ran"))))
+    engine, vault = _stub_engine(tmp_path, STUB)
     same = tmp_path / "same.json"
     env = {**os.environ, "WIKI_VAULT": str(vault)}
     subprocess.run([sys.executable, str(engine / "eval" / "run-eval.py"), "--save", str(same)],
                    env=env, capture_output=True, text=True, check=True)
-    (tmp_path / "ran").unlink()          # the second run touches it again
+    # For the second run another page ranks above the gold one: rank 1 -> 2.
+    (engine / "scripts" / "retrieve.py").write_text(STUB.replace(
+        '"candidates": [', '"candidates": [{"page": "wiki/other.md", "text": "t", "score": 0.9}, '),
+        encoding="utf-8")
     out = subprocess.run([sys.executable, str(engine / "eval" / "run-eval.py"),
                           "--save", str(same), "--compare", str(same)],
                          env=env, capture_output=True, text=True, check=True)
-    assert (tmp_path / "ran").exists()          # the run went ahead and re-saved it
     assert "CHANGED vs same.json" in out.stdout
-    assert "0 of 1 queries" in out.stdout
-    assert "better 0, worse 0 at R@1 (sign test p = 1.000)" in out.stdout
+    assert "1 of 1 queries" in out.stdout
+    assert "rank 1 → 2" in out.stdout
+    assert "better 0, worse 1 at R@1 (sign test p = 1.000)" in out.stdout
+    assert [r["rank"] for r in json.loads(same.read_text(encoding="utf-8"))["rows"]] == [2]
 
 
 def test_a_failed_retrieve_counts_in_every_metric_and_fails_the_run(tmp_path):
