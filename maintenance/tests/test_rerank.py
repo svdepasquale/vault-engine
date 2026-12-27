@@ -548,6 +548,10 @@ def test_http_backend_matches_the_ids_it_actually_serves(monkeypatch, tmp_path):
     assert picked("nomic-embed-text", ["nomic-embed-text:latest"], "tagged") == ["nomic-embed-text"]
     assert picked("nomic-embed-text:v1.5", ["nomic-embed-text:v1.5"], "own") == ["nomic-embed-text:v1.5"]
     assert picked("nomic-embed-text", ["other-model:latest"], "absent") == []
+    assert picked("nomic-embed-text", ["nomic-embed-text:v1.5"], "other-tag") == []
+    assert picked("nomic-embed-text:v1.5", ["nomic-embed-text"], "bare-only") == []
+    assert picked("nomic-embed-text:v1.5", ["nomic-embed-text:latest"], "latest-only") == []
+    assert picked("nomic-embed-text:v1.5", ["nomic-embed-text:v2"], "wrong-tag") == []
 
 
 def test_an_embedding_host_that_does_not_resolve_is_no_backend(monkeypatch, tmp_path, capsys):
