@@ -150,6 +150,11 @@ def test_compare_against_the_file_this_run_saves(tmp_path):
     assert "rank 1 → 2" in out.stdout
     assert "better 0, worse 1 at R@1 (sign test p = 1.000)" in out.stdout
     assert [r["rank"] for r in json.loads(same.read_text(encoding="utf-8"))["rows"]] == [2]
+    # A third run gives what the second one saved: no query is listed as changed.
+    out = subprocess.run([sys.executable, str(engine / "eval" / "run-eval.py"), "--compare", str(same)],
+                         env=env, capture_output=True, text=True, check=True)
+    assert "0 of 1 queries" in out.stdout
+    assert "better 0, worse 0 at R@1 (sign test p = 1.000)" in out.stdout
 
 
 def test_a_failed_retrieve_counts_in_every_metric_and_fails_the_run(tmp_path):
