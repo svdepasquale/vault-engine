@@ -1,6 +1,7 @@
 """Pytest suite for scripts/recall.py: what the hook prints and logs, and the --eval report."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -77,12 +78,16 @@ def running(pid):
     return bool(stat) and not stat.startswith("Z")    # a zombie has exited: its parent has not collected it
 
 
-def stop_a_search(tmp_path, how):
-    """Run the hook on a search whose embedder hangs, and end its wait by `how`:
-    the timeout or a signal. The search is rerank.py's own embedder call, on a
-    stand-in for llama-embedding. Returns the finished hook, the pids of
-    retrieve.py and the embedder, and the file the embedder was given."""
-    seen, temp = tmp_path / "seen.json", tmp_path / "temp"
+EMBEDDER = "_llama_embedding_at(next(iter(rerank.LOCAL_GGUF)), [sys.stdin.read()], 512)"
+CROSS_ENCODER = "cross_encode(sys.stdin.read(), ['a page'])"
+
+
+def stop_a_search(tmp_path, how, call=EMBEDDER):
+    """Run the hook on a search that hangs in `call`, one of the two places where
+    rerank.py runs llama-embedding (here a stand-in), and end its wait by `how`:
+    the timeout or a signal. Returns the finished hook, which of retrieve.py and
+    the embedder still run, and the file the embedder was given."""
+    seen, leader, temp = tmp_path / "seen.json", tmp_path / "retrieve.pid", tmp_path / "temp"
     temp.mkdir()
     (tmp_path / "vault" / ".git").mkdir(parents=True)
     embedder = tmp_path / "llama-embedding"
@@ -95,12 +100,13 @@ def stop_a_search(tmp_path, how):
                         "time.sleep(30)\n", encoding="utf-8")
     embedder.chmod(0o755)
     stub = tmp_path / "stub-retrieve.py"
-    stub.write_text("import importlib.util, sys\n"
+    stub.write_text("import importlib.util, os, sys\n"
+                    f"open({str(leader)!r}, 'w').write(str(os.getpid()))\n"
                     f"spec = importlib.util.spec_from_file_location('rerank', {str(SCRIPT.parent / 'rerank.py')!r})\n"
                     "rerank = importlib.util.module_from_spec(spec)\n"
                     "spec.loader.exec_module(rerank)\n"
                     f"rerank.LLAMA_EMBEDDING = {str(embedder)!r}\n"
-                    "rerank._llama_embedding_at(next(iter(rerank.LOCAL_GGUF)), [sys.stdin.read()], 512)\n",
+                    f"rerank.{call}\n",
                     encoding="utf-8")
     driver = tmp_path / "hook.py"
     driver.write_text("import importlib.util, pathlib, signal, sys\n"
@@ -119,7 +125,6 @@ def stop_a_search(tmp_path, how):
     env.pop("WIKI_RECALL", None)
     hook = subprocess.Popen([sys.executable, str(driver)], env=env, text=True,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    pids = []
     try:
         hook.stdin.write(json.dumps({"prompt": PROMPT}))
         hook.stdin.close()
@@ -132,7 +137,7 @@ def stop_a_search(tmp_path, how):
         assert PROMPT in Path(prompt_file).read_text(encoding="utf-8")
         if how != "timeout":
             hook.send_signal(how)
-        hook.wait(timeout=5)                         # long before the embedder ends by itself
+        hook.wait(timeout=2.5 if how != "timeout" else 4)      # long before the embedder ends by itself
         for _ in range(20):                          # a killed process takes a moment to go
             left = [pid for pid in pids if running(pid)]
             if not left:
@@ -140,12 +145,13 @@ def stop_a_search(tmp_path, how):
             time.sleep(0.1)
         out = hook.stdout.read()
     finally:
-        if not pids and seen.exists():
-            pids = json.loads(seen.read_text())[:2]
-        for pid in [hook.pid, *pids]:
-            if running(pid):
-                os.kill(pid, signal.SIGKILL)
+        hook.kill()
         hook.wait()
+        # retrieve.py's group holds the embedder too, unless recall.py gave it none
+        for pid in (lambda: leader.read_text(), lambda: json.loads(seen.read_text())[1]):
+            for kill in (os.killpg, os.kill):
+                with contextlib.suppress(OSError, ValueError):      # not started, or gone
+                    kill(int(pid()), signal.SIGKILL)
         hook.stdout.close()
         hook.stderr.close()
     return subprocess.CompletedProcess(hook.args, hook.returncode, out), left, Path(prompt_file)
@@ -172,6 +178,40 @@ def test_a_search_the_hook_stops_waiting_for_leaves_no_prompt_on_disk(tmp_path, 
     _, _, prompt_file = stop_a_search(tmp_path, how)
     assert not prompt_file.exists()
     assert not list((tmp_path / "temp").iterdir())
+
+
+def test_a_search_stopped_in_the_cross_encoder_leaves_nothing(tmp_path):
+    _, left, prompt_file = stop_a_search(tmp_path, signal.SIGTERM, CROSS_ENCODER)
+    assert left == []
+    assert not prompt_file.exists()
+
+
+@pytest.mark.parametrize("first, status", [(signal.SIGINT, -signal.SIGINT), (signal.SIGTERM, 128 + signal.SIGTERM),
+                                           (signal.SIGHUP, 128 + signal.SIGHUP)], ids=["ctrl-c", "sigterm", "sighup"])
+def test_a_second_signal_does_not_cut_the_clean_up_short(tmp_path, first, status):
+    driver = tmp_path / "stopped.py"
+    driver.write_text("import importlib.util, os, signal, sys, time\n"
+                      "stops = signal.SIGINT, signal.SIGTERM, signal.SIGHUP\n"
+                      "for sig in stops:\n"
+                      "    signal.signal(sig, signal.SIG_DFL)\n"
+                      f"spec = importlib.util.spec_from_file_location('recall', {str(SCRIPT)!r})\n"
+                      "recall = importlib.util.module_from_spec(spec)\n"
+                      "spec.loader.exec_module(recall)\n"
+                      "def search(prompt):\n"
+                      "    try:\n"
+                      f"        os.kill(os.getpid(), {int(first)})\n"
+                      "        time.sleep(5)\n"
+                      "    finally:\n"                      # stands for retrieve()'s clean-up
+                      "        for sig in stops:\n"
+                      "            os.kill(os.getpid(), sig)\n"
+                      "            time.sleep(0.02)\n"
+                      "        print('clean')\n"
+                      "recall.decide = search\n"
+                      f"sys.argv = ['recall.py', {PROMPT!r}]\n"
+                      "sys.exit(recall.main())\n", encoding="utf-8")
+    ended = subprocess.run([sys.executable, str(driver)], env=dict(os.environ, WIKI_VAULT=str(tmp_path)),
+                           capture_output=True, text=True, timeout=20)
+    assert (ended.stdout, ended.returncode) == ("clean\n", status)
 
 
 def test_the_eval_prints_the_ranking_ceiling(monkeypatch, tmp_path, capsys):

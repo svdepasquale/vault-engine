@@ -424,6 +424,18 @@ def evaluate(gold_path, cache_path=None):
     return 0
 
 
+STOPS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def stop(number, _frame):
+    """Leave through retrieve()'s clean-up, which a second signal must not cut short."""
+    for sig in STOPS:
+        signal.signal(sig, signal.SIG_IGN)
+    if number == signal.SIGINT:
+        raise KeyboardInterrupt
+    sys.exit(128 + number)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("prompt", nargs="?")
@@ -431,11 +443,9 @@ def main():
     ap.add_argument("--eval", metavar="GOLD")
     ap.add_argument("--cache", metavar="FILE", help="retrieval cache for --eval")
     args = ap.parse_args()
-    # By default these end the process where it stands; as an exit they pass
-    # through retrieve()'s clean-up. An ignored one (nohup) stays ignored.
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        if signal.getsignal(sig) != signal.SIG_IGN:
-            signal.signal(sig, lambda number, _frame: sys.exit(128 + number))
+    for sig in STOPS:
+        if signal.getsignal(sig) != signal.SIG_IGN:      # an ignored one (nohup) stays ignored
+            signal.signal(sig, stop)
     if args.hook:
         return hook()
     if args.eval:
