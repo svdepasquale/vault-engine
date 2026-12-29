@@ -5,7 +5,9 @@ Experiment started 2026-09-26 (rationale and calibration: the vault's CLAUDE.md 
 On every user prompt the hook runs the normal local retrieval (retrieve.py:
 BM25 + on-demand llama-embedding rerank, ~1 s, nothing resident) and injects a
 SHORT pointer — page, section, one matching line — only when a chunk clears an
-absolute similarity threshold. Below it, nothing is injected (0 tokens). The
+absolute similarity threshold. Below it, nothing is injected (0 tokens). When a
+page's status is one of contextual-prefix.py's STALE_STATUSES, its line also
+says that status and links every page in its `replaced_by`. The
 fused rerank score is a per-query z-score and cannot say "nothing here is
 relevant", so the decision uses the raw qwen3 cosine exposed by
 `retrieve.py --scores`.
@@ -27,7 +29,9 @@ The log (.git/wiki-recall.log, untracked) stores a hash and the length of
 the prompt, never its text.
 """
 import argparse
+import functools
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -41,6 +45,7 @@ from pathlib import Path
 # the vault it works on is WIKI_VAULT (default ~/projects/knowledge-vault).
 VAULT_ROOT = Path(os.environ.get("WIKI_VAULT") or Path.home() / "projects" / "knowledge-vault").resolve()
 RETRIEVE = Path(__file__).resolve().parent / "retrieve.py"
+CONTEXTUAL_PREFIX = Path(__file__).resolve().parent / "contextual-prefix.py"
 LOG_PATH = VAULT_ROOT / ".git" / "wiki-recall.log"
 
 QWEN = "text-embedding-qwen3-embedding-0.6b"
@@ -182,11 +187,34 @@ def section(text, at):
     return best.pop() if len(best) == 1 else ""
 
 
+@functools.lru_cache(maxsize=None)
+def contextual_prefix():
+    """contextual-prefix.py as a module: which statuses are stale, and how a page is read."""
+    spec = importlib.util.spec_from_file_location("contextual_prefix", CONTEXTUAL_PREFIX)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def staleness(page):
+    """The page's stale status and its replacements, as its file says now; {} for
+    a current page or one that cannot be read."""
+    cp = contextual_prefix()
+    try:
+        fm, _ = cp.parse_frontmatter(cp.read_page(VAULT_ROOT / page))
+    except (OSError, SystemExit):      # read_page() exits on a missing page
+        return {}
+    status = (fm.get("status") or "").strip().lower()
+    if status not in cp.STALE_STATUSES:
+        return {}
+    return {"status": status, "replaced_by": fm.get("replaced_by") or []}
+
+
 def pointer(cand, prompt):
     """What render() prints for one candidate."""
     text = cand.get("text", "")
     line, at = excerpt(text, prompt)
-    return {"page": cand["page"], "section": section(text, at), "excerpt": line}
+    return {"page": cand["page"], "section": section(text, at), "excerpt": line, **staleness(cand["page"])}
 
 
 def pick(result, threshold, which=None):
@@ -226,7 +254,11 @@ def render(decision):
     for p in decision["pointers"]:
         slug = Path(p["page"]).stem
         sec = f" §{p['section']}" if p["section"] else ""
-        lines.append(f"- [[{slug}]] (`{p['page']}`){sec}: \"{p['excerpt']}\"")
+        stale = ""
+        if p.get("status"):
+            links = ", ".join(f"[[{name}]]" for name in p["replaced_by"])
+            stale = f" [status: {p['status']}" + (f"; replaced by {links}" if links else "") + "]"
+        lines.append(f"- [[{slug}]] (`{p['page']}`){sec}{stale}: \"{p['excerpt']}\"")
     lines.append("Open the page, or run retrieve.py, only if you need more.")
     return "\n".join(lines)
 

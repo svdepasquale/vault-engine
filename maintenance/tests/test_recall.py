@@ -460,3 +460,98 @@ def test_an_answer_given_without_an_embedder_is_never_reused(monkeypatch, tmp_pa
         assert asked == 1 and "0 of 1 retrievals from the cache" in out
     assert cached_eval(mod, monkeypatch, tmp_path, capsys)[0] == 1      # the embedder is back
     assert cached_eval(mod, monkeypatch, tmp_path, capsys)[0] == 0
+
+
+def write_page(mod, name, data):
+    path = mod.VAULT_ROOT / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
+
+
+def page_lines_shown(mod, monkeypatch, *pages):
+    """The lines render() gives for these pages, picked in this order."""
+    pool = [{"page": page, "text": FACT, "cosine": {mod.QWEN: 0.60}} for page in pages]
+    monkeypatch.setattr(mod, "retrieve", lambda query: {"strategy": "bm25+rerank:cosine:x", "candidates": pool})
+    return mod.render(mod.decide("when does the backup job run every night")).splitlines()[1:-1]
+
+
+def plain_line(page):
+    return f'- [[{Path(page).stem}]] (`{page}`): "{FACT}"'
+
+
+def stale_line(page, note):
+    return f'- [[{Path(page).stem}]] (`{page}`) [{note}]: "{FACT}"'
+
+
+SUPERSEDED = '---\nstatus: superseded\nrelations:\n  replaced_by: ["[[new-box]]", "[[cloud|the cloud]]"]\n---\nOld.\n'
+SUPERSEDED_NOTE = "status: superseded; replaced by [[new-box]], [[cloud]]"
+
+
+@pytest.mark.parametrize("data, note", [
+    (SUPERSEDED, SUPERSEDED_NOTE),
+    ('---\nstatus: "Archived"\n---\n', "status: archived"),
+    ('---\nstatus: deprecated\nreplaced_by: "[[new-box]]"\n---\n', "status: deprecated; replaced by [[new-box]]"),
+    (SUPERSEDED.replace("\n", "\r\n"), SUPERSEDED_NOTE),
+    (SUPERSEDED.encode("utf-8") + b"\xff\n", SUPERSEDED_NOTE),
+], ids=["two-replacements", "no-replacement", "one-link", "windows-lines", "not-utf-8"])
+def test_a_stale_page_line_says_its_status_and_replacements(monkeypatch, tmp_path, data, note):
+    mod = load(monkeypatch, tmp_path)
+    write_page(mod, "wiki/old.md", data)
+    assert page_lines_shown(mod, monkeypatch, "wiki/old.md") == [stale_line("wiki/old.md", note)]
+
+
+def test_each_of_two_pages_gets_its_own_status(monkeypatch, tmp_path):
+    mod = load(monkeypatch, tmp_path)
+    write_page(mod, "wiki/old.md", SUPERSEDED)
+    write_page(mod, "wiki/shut.md", "---\nstatus: closed\n---\n")
+    assert page_lines_shown(mod, monkeypatch, "wiki/old.md", "wiki/shut.md") == [
+        stale_line("wiki/old.md", SUPERSEDED_NOTE), stale_line("wiki/shut.md", "status: closed")]
+
+
+@pytest.mark.parametrize("data", [
+    '---\nstatus: active\nreplaced_by: "[[new-box]]"\n---\n',
+    '---\nreplaced_by: "[[new-box]]"\n---\n',
+    "status: superseded\n",
+    None,
+], ids=["current", "no-status", "no-frontmatter", "no-file"])
+def test_the_line_of_any_other_page_has_no_addition(monkeypatch, tmp_path, data):
+    mod = load(monkeypatch, tmp_path)
+    if data is not None:
+        write_page(mod, "wiki/a.md", data)
+    write_page(mod, "wiki/old.md", SUPERSEDED)
+    assert page_lines_shown(mod, monkeypatch, "wiki/a.md", "wiki/old.md") == [
+        plain_line("wiki/a.md"), stale_line("wiki/old.md", SUPERSEDED_NOTE)]
+
+
+def test_a_page_that_cannot_be_opened_keeps_its_line_and_the_other(monkeypatch, tmp_path):
+    mod = load(monkeypatch, tmp_path)
+    write_page(mod, "wiki/locked.md", SUPERSEDED)
+    read_text = Path.read_text
+
+    def refuse(path, *args, **kwargs):
+        if path.name == "locked.md":
+            raise PermissionError(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    write_page(mod, "wiki/old.md", SUPERSEDED)
+    assert page_lines_shown(mod, monkeypatch, "wiki/locked.md", "wiki/old.md") == [
+        plain_line("wiki/locked.md"), stale_line("wiki/old.md", SUPERSEDED_NOTE)]
+
+
+def test_the_stale_statuses_are_those_of_contextual_prefix(monkeypatch, tmp_path):
+    mod = load(monkeypatch, tmp_path)
+    write_page(mod, "wiki/a.md", "---\nstatus: mothballed\n---\n")
+    mod.contextual_prefix().STALE_STATUSES.add("mothballed")
+    assert page_lines_shown(mod, monkeypatch, "wiki/a.md") == [stale_line("wiki/a.md", "status: mothballed")]
+
+
+def test_the_eval_measures_a_stale_page_line_with_its_addition(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("WIKI_RECALL_FEATURE", raising=False)
+    mod = load(monkeypatch, tmp_path)
+    write_page(mod, "wiki/a.md", SUPERSEDED)
+    _, shown = rendered(mod, monkeypatch, FACT, "where does the alpha service run")
+    assert SUPERSEDED_NOTE in shown
+    assert mod.evaluate(sweep_gold(tmp_path)) == 0
+    row = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("qwen     0.60"))
+    assert int(row.split("|")[-1]) == len(shown)
