@@ -36,7 +36,7 @@ A vault outside the default path goes in the server's environment, right after t
 
 ## Hooks
 
-One hook command ships here: `scripts/recall.py --hook`, for Claude Code's `UserPromptSubmit` event. On each prompt it runs the retrieval above and adds a short pointer (page, section, one matching line) when a chunk clears a similarity threshold, and nothing otherwise; when the page's status is one that `scripts/contextual-prefix.py` counts as stale (such as `superseded`), its line also says that status and links every page in its `replaced_by`; an error means no pointer, never a blocked prompt. Register it in the agent's settings with an absolute path, because a session's working directory can be any project, and quoted, because a path the shell splits makes `python3` exit 2, which blocks the prompt:
+One hook command ships here: `scripts/recall.py --hook`, for Claude Code's `UserPromptSubmit` event. On each prompt it runs the retrieval above and adds a short pointer (page, section, one matching line) when a chunk clears a similarity threshold, and nothing otherwise; when the page's status is one that `scripts/contextual-prefix.py` counts as stale (such as `superseded`), its line also says that status and links the replacements that script reads in its `replaced_by`; a page that cannot be read keeps its line without them, and a failed retrieval means no pointer, never a blocked prompt. Register it in the agent's settings with an absolute path, because a session's working directory can be any project, and quoted, because a path the shell splits makes `python3` exit 2, which blocks the prompt:
 
 ```json
 { "hooks": { "UserPromptSubmit": [ { "hooks": [

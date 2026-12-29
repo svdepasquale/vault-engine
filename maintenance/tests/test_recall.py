@@ -18,6 +18,16 @@ import pytest
 SCRIPT = Path(__file__).resolve().parent.parent.parent / "scripts" / "recall.py"
 
 
+@pytest.fixture(autouse=True)
+def the_hook_s_own_defaults(monkeypatch):
+    """Whoever runs the tests may have the hook switched off, another threshold or feature, or stop signals blocked."""
+    for name in ("WIKI_RECALL", "WIKI_RECALL_THRESHOLD", "WIKI_RECALL_FEATURE"):
+        monkeypatch.delenv(name, raising=False)
+    blocked = signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
+    yield
+    signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+
+
 def load(monkeypatch, tmp_path):
     vault = tmp_path / "vault"
     (vault / ".git").mkdir(parents=True)
@@ -493,7 +503,8 @@ SUPERSEDED_NOTE = "status: superseded; replaced by [[new-box]], [[cloud]]"
     ('---\nstatus: deprecated\nreplaced_by: "[[new-box]]"\n---\n', "status: deprecated; replaced by [[new-box]]"),
     (SUPERSEDED.replace("\n", "\r\n"), SUPERSEDED_NOTE),
     (SUPERSEDED.encode("utf-8") + b"\xff\n", SUPERSEDED_NOTE),
-], ids=["two-replacements", "no-replacement", "one-link", "windows-lines", "not-utf-8"])
+    ('---\nstatus: closed\nreplaced_by: ["[[a]]", "[[b]]", "[[c]]"]\n---\n', "status: closed; replaced by [[a]], [[b]], [[c]]"),
+], ids=["two-replacements", "no-replacement", "one-link", "windows-lines", "not-utf-8", "three-replacements"])
 def test_a_stale_page_line_says_its_status_and_replacements(monkeypatch, tmp_path, data, note):
     mod = load(monkeypatch, tmp_path)
     write_page(mod, "wiki/old.md", data)
@@ -555,3 +566,78 @@ def test_the_eval_measures_a_stale_page_line_with_its_addition(monkeypatch, tmp_
     assert mod.evaluate(sweep_gold(tmp_path)) == 0
     row = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("qwen     0.60"))
     assert int(row.split("|")[-1]) == len(shown)
+
+
+@pytest.mark.parametrize("data", ['---\nstatus: active\n---\n', None], ids=["current", "no-file"])
+def test_the_page_after_a_stale_one_has_no_addition(monkeypatch, tmp_path, data):
+    mod = load(monkeypatch, tmp_path)
+    write_page(mod, "wiki/old.md", SUPERSEDED)
+    if data is not None:
+        write_page(mod, "wiki/a.md", data)
+    assert page_lines_shown(mod, monkeypatch, "wiki/old.md", "wiki/a.md") == [
+        stale_line("wiki/old.md", SUPERSEDED_NOTE), plain_line("wiki/a.md")]
+
+
+def test_the_addition_leaves_the_section_and_the_quoted_text_as_they_are(monkeypatch, tmp_path):
+    mod = load(monkeypatch, tmp_path)
+    chunk = "## Schedule\n\n" + "The backup job runs every night at 03:10 on the storage box. " * 5      # cut at EXCERPT_CHARS
+    monkeypatch.setattr(mod, "retrieve", lambda query: {"strategy": "bm25+rerank:cosine:x", "candidates": [
+        {"page": "wiki/old.md", "text": chunk, "cosine": {mod.QWEN: 0.60}}]})
+
+    def lines():
+        return mod.render(mod.decide("when does the backup job run every night")).splitlines()[1:-1]
+
+    plain, = lines()                                          # no file yet
+    assert " §Schedule: " in plain and plain.endswith('…"')
+    write_page(mod, "wiki/old.md", SUPERSEDED)
+    assert lines() == [plain.replace(" §Schedule: ", f" §Schedule [{SUPERSEDED_NOTE}]: ")]
+
+
+def test_a_status_taken_out_of_contextual_prefix_no_longer_counts(monkeypatch, tmp_path):
+    mod = load(monkeypatch, tmp_path)
+    write_page(mod, "wiki/old.md", SUPERSEDED)
+    mod.contextual_prefix().STALE_STATUSES.clear()
+    assert page_lines_shown(mod, monkeypatch, "wiki/old.md") == [plain_line("wiki/old.md")]
+
+
+def test_the_eval_measures_each_of_two_lines_with_its_addition(monkeypatch, tmp_path, capsys):
+    mod = load(monkeypatch, tmp_path)
+    write_page(mod, "wiki/a.md", "---\nstatus: closed\n---\n")
+    write_page(mod, "wiki/old.md", SUPERSEDED)
+    pool = [{"page": page, "text": FACT, "cosine": {mod.QWEN: 0.60}} for page in ("wiki/a.md", "wiki/old.md")]
+    monkeypatch.setattr(mod, "retrieve", lambda query: {"strategy": "bm25+rerank:cosine:x", "candidates": pool})
+    shown = mod.render(mod.decide("where does the alpha service run"))
+    assert "[status: closed]" in shown and SUPERSEDED_NOTE in shown
+    assert mod.evaluate(sweep_gold(tmp_path)) == 0
+    row = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("qwen     0.60"))
+    assert int(row.split("|")[-1]) == len(shown)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
+def test_a_signal_while_a_page_is_read_still_stops_the_hook(tmp_path, sig):
+    """read_page() leaves a missing page by SystemExit, and so does stop(): only the first is a page that cannot be read."""
+    vault = tmp_path / "vault"
+    (vault / ".git").mkdir(parents=True)
+    (vault / "wiki").mkdir()
+    (vault / "wiki" / "old.md").write_text(SUPERSEDED, encoding="utf-8")
+    driver = tmp_path / "hook.py"
+    driver.write_text("import importlib.util, io, json, os, pathlib, signal, sys\n"
+                      "for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):\n"
+                      "    signal.signal(stop, signal.SIG_DFL)\n"
+                      f"spec = importlib.util.spec_from_file_location('recall', {str(SCRIPT)!r})\n"
+                      "recall = importlib.util.module_from_spec(spec)\n"
+                      "spec.loader.exec_module(recall)\n"
+                      "recall.retrieve = lambda query: {'strategy': 'bm25+rerank:cosine:x', 'candidates': [\n"
+                      f"    {{'page': 'wiki/old.md', 'text': {FACT!r}, 'cosine': {{recall.QWEN: 0.60}}}}]}}\n"
+                      "read_text = pathlib.Path.read_text\n"
+                      "def read(path, *args, **kwargs):\n"
+                      "    if path.name == 'old.md':\n"
+                      f"        os.kill(os.getpid(), {int(sig)})\n"
+                      "    return read_text(path, *args, **kwargs)\n"
+                      "pathlib.Path.read_text = read\n"
+                      f"sys.stdin = io.StringIO(json.dumps({{'prompt': {PROMPT!r}}}))\n"
+                      "sys.argv = ['recall.py', '--hook']\n"
+                      "sys.exit(recall.main())\n", encoding="utf-8")
+    ended = subprocess.run([sys.executable, str(driver)], env=dict(os.environ, WIKI_VAULT=str(vault)),
+                           capture_output=True, text=True, timeout=20)
+    assert (ended.stdout, ended.returncode) == ("", 128 + sig)

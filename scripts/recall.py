@@ -7,7 +7,8 @@ BM25 + on-demand llama-embedding rerank, ~1 s, nothing resident) and injects a
 SHORT pointer — page, section, one matching line — only when a chunk clears an
 absolute similarity threshold. Below it, nothing is injected (0 tokens). When a
 page's status is one of contextual-prefix.py's STALE_STATUSES, its line also
-says that status and links every page in its `replaced_by`. The
+says that status and links the replacements that script reads in its
+`replaced_by`. The
 fused rerank score is a per-query z-score and cannot say "nothing here is
 relevant", so the decision uses the raw qwen3 cosine exposed by
 `retrieve.py --scores`.
@@ -24,7 +25,8 @@ Modes:
                                    cached vectors, the retrieval scripts or their
                                    switches changed
 
-The hook never blocks a prompt: any error means no injection, exit 0.
+The hook never blocks a prompt: a page that cannot be read keeps its line
+without a status, a failed retrieval means no injection, exit 0.
 The log (.git/wiki-recall.log, untracked) stores a hash and the length of
 the prompt, never its text.
 """
@@ -202,7 +204,11 @@ def staleness(page):
     cp = contextual_prefix()
     try:
         fm, _ = cp.parse_frontmatter(cp.read_page(VAULT_ROOT / page))
-    except (OSError, SystemExit):      # read_page() exits on a missing page
+    except OSError:
+        return {}
+    except SystemExit as gone:         # read_page() exits on a missing page; stop()'s exit goes on
+        if gone.code != cp.EXIT_PAGE_MISSING:
+            raise
         return {}
     status = (fm.get("status") or "").strip().lower()
     if status not in cp.STALE_STATUSES:
