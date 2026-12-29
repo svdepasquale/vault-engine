@@ -98,7 +98,8 @@ STATUS_RE = re.compile(r"^status:\s*['\"]?([\w-]+)['\"]?\s*$", re.MULTILINE)
 # self-label through the status-aware prefix below.
 INDEX_FLAG_RE = re.compile(r"^index:\s*(false|no|off)\s*$", re.MULTILINE | re.IGNORECASE)
 # `replaced_by:` inside the typed `relations:` block (indented) or top-level.
-REPLACED_BY_RE = re.compile(r"^\s*replaced_by:\s*(.+?)\s*$", re.MULTILINE)
+# The indent is of one line: across lines a long run of blank ones took the square of its length.
+REPLACED_BY_RE = re.compile(r"^[^\S\n]*replaced_by:\s*(.+?)\s*$", re.MULTILINE)
 WIKILINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]*)?\]\]")
 # `~~struck~~` text is superseded by the vault's own convention. Since
 # 2026-10-06 it stays in raw_text (what a retrieved chunk shows, so the reader

@@ -3,6 +3,7 @@ scheme, and the struck text the index leaves out."""
 from __future__ import annotations
 import importlib.util
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,15 @@ def test_a_living_page_carries_no_status(monkeypatch, tmp_path, fm):
     mod = load(monkeypatch, tmp_path)
     _, recs = records(mod, page(tmp_path, "some-thing", f"name: Some thing\n{fm}\ntype: entity"))
     assert "Page status:" not in recs[0]["contextualized_text"]
+
+
+def test_blank_lines_in_a_frontmatter_take_no_time(monkeypatch, tmp_path):
+    # recall.py reads the pages it points at on every prompt, and the time went with the square of these
+    mod = load(monkeypatch, tmp_path)
+    started = time.process_time()
+    fm, _ = mod.parse_frontmatter("---\nstatus: closed\n" + "\n" * 400_000 + "title: A\n---\n")
+    assert (fm["status"], fm["title"], fm["replaced_by"]) == ("closed", "A", [])
+    assert time.process_time() - started < 5
 
 
 def test_struck_text_is_shown_but_not_indexed(monkeypatch, tmp_path):
