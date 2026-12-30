@@ -6,7 +6,7 @@ is its test.
 Run: <engine>/maintenance/run-tests.sh
 """
 from __future__ import annotations
-import importlib.util, json, random, sys
+import importlib.util, io, json, random, sys
 from pathlib import Path
 
 import pytest
@@ -360,3 +360,22 @@ def test_render_header_says_when_the_format_was_only_asked_for(dream, tmp_path):
     assert "format: asked in the prompt, the server has no schema output" in out.read_text()
     dream.render([], [], {**header, "format": "schema"}, out)
     assert "format:" not in out.read_text()
+
+
+@pytest.mark.parametrize("model, think, effort, tokens", [
+    ("Muse-Glimmer-1.5-30B", None, "low", 100),    # cannot switch it off, and no server-side cap to add
+    ("Mistral-5-Nano", None, "none", 100),
+    ("Mistral-5-Nano", "medium", "medium", 100 + 8192),
+])
+def test_ask_sends_the_least_effort_to_a_model_that_always_reasons(dream, monkeypatch, model, think, effort, tokens):
+    seen = {}
+
+    def answer(req, timeout):
+        seen.update(json.loads(req.data))
+        return io.BytesIO(b'{"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}')
+    monkeypatch.setattr(dream.urllib.request, "urlopen", answer)
+
+    dream.ask("http://127.0.0.1:8080", model, "a prompt", 100, 0.7, think=think)
+
+    assert (seen["reasoning_effort"], seen["max_tokens"]) == (effort, tokens)
+    assert seen["chat_template_kwargs"] == {"enable_thinking": effort != "none"}

@@ -5,7 +5,7 @@ chunks, and a judge that fails. The judge itself is a model call, not exercised 
 Run: <engine>/maintenance/run-tests.sh
 """
 from __future__ import annotations
-import importlib.util, json, re
+import importlib.util, io, json, re
 from pathlib import Path
 
 import pytest
@@ -247,3 +247,23 @@ def test_stamp_refuses_to_ride_along_with_a_dump(tmp_path, monkeypatch):
         scan.main()
     assert e.value.code == 2
     assert not (tmp_path / ".vault-meta" / "last-learning").exists()
+
+
+@pytest.mark.parametrize("model, asked, sent", [
+    ("Muse-Glimmer-1.5-30B", "none", "low"),       # cannot switch it off: "none" would mean its highest
+    ("Muse-Glimmer-1.5-30B", "high", "high"),
+    ("another-model", "none", "none"),
+])
+def test_no_reasoning_becomes_the_least_effort_of_a_model_that_always_reasons(tmp_path, monkeypatch, model, asked, sent):
+    scan = load(monkeypatch, tmp_path)
+    seen = {}
+
+    def answer(req, timeout):
+        seen.update(json.loads(req.data))
+        return io.BytesIO(b'{"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}')
+    monkeypatch.setattr(scan.urllib.request, "urlopen", answer)
+
+    scan.ask("a prompt", model, 100, asked)
+
+    assert seen["reasoning_effort"] == sent
+    assert seen["chat_template_kwargs"] == {"enable_thinking": sent != "none"}

@@ -11,8 +11,9 @@ round on 2026-12-22 and runs only by hand. Three stages:
    dated meta syntheses, lint/tiling reports) are excluded.
 2. Judgment: with --dump no model runs and Claude judges the written-out pairs;
    without it (by hand only) a local generative model (llama-server on this machine with
-   Qwen4-35B-A3B by default, or WIKI_SCAN_URL; reasoning_effort "none") labels each pair — contradiction / stale /
-   duplicate / none — and must quote the lines that prove it. Each passage
+   Muse-Glimmer-1.5-30B by default, or WIKI_SCAN_URL; reasoning off, or at the model's
+   least) labels each pair — contradiction / stale / duplicate / none — and must quote
+   the lines that prove it. Each passage
    comes with its neighbouring chunks. Missing links are computed without the
    model (similar passages, no link either way).
 3. Anti-fabrication filter (no model): a proposal survives only if every quote
@@ -70,6 +71,10 @@ LINK = re.compile(r"\[\[([^\]|#]+)")
 # pass --model as it lists it), with or without the /v1 most clients expect.
 API = ((os.environ.get("WIKI_SCAN_URL") or "http://127.0.0.1:8080").rstrip("/").removesuffix("/v1")
        + "/v1/chat/completions")
+LOCAL_MODEL = "Muse-Glimmer-1.5-30B"
+# Reasoning cannot be switched off in these: "none" would run them at their highest
+# effort (llama-server #35211), so "none" becomes the least they have.
+LEAST_EFFORT = {LOCAL_MODEL: "low"}
 
 PROMPT = """You check a technical wiki (a knowledge base curated by Claude) for consistency between two passages from DIFFERENT pages.
 
@@ -198,6 +203,8 @@ def ask(prompt, model, max_tokens, reasoning):
     # template, 2026-12-14) and answers HTTP 400 to a level the model's template
     # lacks: Qwen4 has low, high and xhigh, no medium. main() stops at such a
     # refusal of the first pair.
+    if reasoning == "none":
+        reasoning = LEAST_EFFORT.get(model, reasoning)
     payload = {"model": model, "temperature": 0.1, "max_tokens": max_tokens,
                "stream": False, "messages": [{"role": "user", "content": prompt}]}
     if reasoning:
@@ -269,10 +276,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pairs", type=int, default=30)
     ap.add_argument("--min-cos", type=float, default=0.70)
-    ap.add_argument("--model", default="Qwen4-35B-A3B")
+    ap.add_argument("--model", default=LOCAL_MODEL)
     ap.add_argument("--max-tokens", type=int, default=1200)
     ap.add_argument("--reasoning", default="none",
-                    help='reasoning_effort sent to the server ("none", "low", ...; "" to omit); a level '
+                    help='reasoning_effort sent to the server ("none", sent as "low" to a model that cannot '
+                         'switch it off; "low", ...; "" to omit); a level '
                          "the model's template lacks is refused (HTTP 400) and stops the scan at the first pair")
     ap.add_argument("--dry", action="store_true", help="list candidate pairs and exit")
     ap.add_argument("--dump", metavar="PATH",

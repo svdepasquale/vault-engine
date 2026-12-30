@@ -14,7 +14,8 @@ related but not linked and asks for ideas neither page contains. Stages:
    archive-like pages are never seeds; ~~struck-through~~ text is replaced by
    "[superseded]" so a dead plan is not built on.
 2. Dream: a local generative model (Mistral-5-Nano on a remote
-   llama-server or Qwen4 35B-A3B on this machine's, thinking off unless --think)
+   llama-server or Muse Glimmer 1.5 30B on this machine's, thinking off unless --think,
+   or at its least where the model cannot switch it off)
    gets each page's description plus the chunk that bridges to the other
    page, and returns 0-2 ideas as JSON, each quoting both passages. The
    shape is enforced with a JSON schema where the server can; where it
@@ -60,7 +61,7 @@ QWEN = "text-embedding-qwen3-embedding-0.6b"
 
 BACKENDS = {
     # llama-server on this machine (named `ollama`, on :11434, until 2026-12-14)
-    "local": ("http://127.0.0.1:8080", "Qwen4-35B-A3B"),
+    "local": ("http://127.0.0.1:8080", _scan.LOCAL_MODEL),
     # URL from WIKI_DREAM_EVO_URL or WIKI_LINT_EVO_URL (the same box), e.g. http://<llm-box>:8080
     "evo": (os.environ.get("WIKI_DREAM_EVO_URL") or os.environ.get("WIKI_LINT_EVO_URL") or "", "Mistral-5-Nano"),
 }
@@ -238,10 +239,12 @@ def ask(url, model, prompt, max_tokens, temperature, think=None, schema=True):
     # server-side reasoning-budget 8192 — a per-request reasoning_budget is
     # ignored (2026-10-03: 2224/2224 tokens spent reasoning with 1024 asked)
     # — so the answer gets its max_tokens on top of those 8192.
+    # A model that cannot switch it off (_scan.LEAST_EFFORT) gets its least effort instead.
+    effort = think or _scan.LEAST_EFFORT.get(model, "none")
     payload = {"model": model, "temperature": temperature, "top_p": 0.8,
                "max_tokens": max_tokens + (THINK_CAP if think else 0), "stream": False,
-               "chat_template_kwargs": {"enable_thinking": bool(think)},
-               "reasoning_effort": think or "none",
+               "chat_template_kwargs": {"enable_thinking": effort != "none"},
+               "reasoning_effort": effort,
                "messages": [{"role": "user", "content": prompt}]}
     if schema:
         payload["response_format"] = {"type": "json_schema",
@@ -566,7 +569,8 @@ def main():
     sha = subprocess.run(["git", "-C", str(VAULT_ROOT), "rev-parse", "--short", "HEAD"],
                          capture_output=True, text=True).stdout.strip() or "?"
     header = {"date": time.strftime("%Y-%m-%d"), "model": model, "backend": args.backend,
-              "think": args.think or "off", "format": "schema" if fmt["schema"] else "prompt",
+              "think": args.think or _scan.LEAST_EFFORT.get(model, "off"),
+              "format": "schema" if fmt["schema"] else "prompt",
               "replay": args.replay and Path(args.replay).name,
               "seed": seed, "pairs": len(results), "band": [f"{x:g}" for x in args.band],
               "band_cos": band_cos, "vault_sha": sha}
